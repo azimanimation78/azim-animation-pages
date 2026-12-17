@@ -1,1 +1,12 @@
-{"revoked":[]}
+{
+  "revoked": [
+    {
+      "username": "Sayma",
+      "device": "AZIM-152E-9856-A8D4-9159",
+      "exp": 1800026756718,
+      "days": 30,
+      "code": "AZL1.QVpJTS0xNTJFLTk4NTYtQThENC05MTU5fDE4MDAwMjY3NTY3MTJ8MTc5NzQzNDc1NjcxMnxHSlNHNEFYU3wzMHxTYXltYXxzYXltYQ.013c7f5d4d1e8082c37bf2424bf7ac8915accb89",
+      "revokedAt": 1797487997970
+    }
+  ]
+}
