@@ -1890,7 +1890,7 @@ function progBegin(verb,total,noBg){progSession={verb,total,start:Date.now(),noB
 function progEta(done,total){if(!progSession||done<=0||done>=total)return '';
  const el=(Date.now()-progSession.start)/1000;if(el<1.5)return '';
  return fmtEta(el/done*(total-done))}
-const APP_VERSION_CODE=236,APP_VERSION_NAME='1.0.236'; // single source of truth; build.sh reads this
+const APP_VERSION_CODE=237,APP_VERSION_NAME='1.0.237'; // single source of truth; build.sh reads this
 const GEO=[
 ['BD','Bangladesh',[['Barisal','4371'],['Chittagong','4372'],['Dhaka','4373'],['Khulna','4374'],['Rajshahi','4375'],['Rangpur','4376'],['Sylhet','4377'],['Mymensingh',null]]],
 ['IN','India',[['Assam','1725'],['Bihar','1752'],['Chandigarh','1726'],['Chhattisgarh','1755'],['Delhi (NCT)','1728'],['Goa','1751'],['Gujarat','1729'],['Haryana',null],['Himachal Pradesh',null],['Jharkhand',null],['Karnataka',null],['Kerala',null],['Madhya Pradesh',null],['Maharashtra','1735'],['Manipur',null],['Meghalaya',null],['Mizoram',null],['Nagaland',null],['Odisha',null],['Punjab',null],['Rajasthan',null],['Tamil Nadu',null],['Telangana',null],['Tripura','1745'],['Uttar Pradesh',null],['Uttarakhand',null],['West Bengal','1746']]],
@@ -2166,6 +2166,7 @@ async function loadPages(i,opts={}){
 let _syncing=false,_syncQueued=false,_syncQueuedManual=false,_lastSyncStart=0,_syncRetryAt=0; /* v235 */
 function _pagesSig(){return S.pages.map(p=>p.id+'|'+p.name+'|'+p.followers).join(',')+'#'+S.selPages.join(',')}
 async function syncPages(manual,force){
+ if(typeof workRunning!=='undefined'&&(workRunning==='Deleting'||workRunning==='Trashing'))return; /* v237 delete cholar somoy background sync bondho - limit bachate */
  if(!licFullAccess())return; /* v77 locked: no token/page use */
  if(!S.tokens.length||!S.selTokens.length){if(manual)toast('Select a token — then Pages will appear');return}
  const now=Date.now();
@@ -2382,9 +2383,10 @@ async function allDeleteContent(){
  await deleteContent(true);
 }
 async function deleteItemsIndividual(items,verb,onDone){
- /* v234: batch delete - 50 item ek request-e, #200 skip, limit-e auto-wait.
-    Native ekta-ekta try kore slow chilo + limit khaito, tai JS batch primary. */
- if(progSession)progSession.noBg=false;bgStart(verb+'…','0/'+items.length+' • 0%',0);
+ /* v237: steady batch delete - 20 kore, 2 parallel, pacing diye limit-e na atkiye
+    fast delete. 50x3 parallel app-limit (#4) trigger korto, wait-e time jeto.
+    Limit ashle batch/parallel komiye session-e permanently slow-safe mode. */
+ if(progSession){progSession.noBg=false;progSession.start=Date.now();progSession.total=items.length}bgStart(verb+'…','0/'+items.length+' • 0%',0); /* v237 ETA delete shuru theke */
  const ok=new Set(),skipped=new Set(),failedSet=new Set();
  const seenTarget=new Map(); // target -> [items] dedupe
  const queue=[];
@@ -2396,15 +2398,16 @@ async function deleteItemsIndividual(items,verb,onDone){
   seenTarget.set(key,[c]);
   queue.push({c,targets,toks,ti:0,ki:0,tries:0});
  }
- let processed=0,lastLog=0;
+ let processed=0,lastLog=0,shown=0,_wakeLock=null;
+ try{if(navigator.wakeLock)navigator.wakeLock.request('screen').then(w=>_wakeLock=w).catch(()=>{})}catch(e){} /* v237 screen off holeo delete cholbe */
+ const _tick=setInterval(()=>{if(shown<processed){shown=Math.min(processed,shown+1);if(onDone)onDone(shown)}},40); /* v237 count 1,2,3,4 kore uthbe, ekbare jump na */
  const finish=(e,state)=>{
   for(const c of seenTarget.get(e.targets[0])||[e.c]){
    if(state==='ok')ok.add(c.id);else if(state==='skip')skipped.add(c.id);else failedSet.add(c.id);
    processed++;}
-  if(onDone)onDone(processed);
   if(processed-lastLog>=200&&processed<items.length){lastLog=processed;
    log('🗑 '+processed+'/'+items.length+' • Deleted '+ok.size+(skipped.size?' • Skipped '+skipped.size:'')+(failedSet.size?' • Failed '+failedSet.size:''))}};
- let parallel=3,rlStreak=0;
+ let parallel=2,rlStreak=0,batchSize=20,paceMs=350,okStreak=0,lastDispatch=0;
  async function runBatch(chunk){
   // chunk: same token
   const token=chunk[0].toks[chunk[0].ki].token;
@@ -2450,13 +2453,18 @@ async function deleteItemsIndividual(items,verb,onDone){
   for(const e of queue){const t=e.toks[e.ki]?e.toks[e.ki].token:'';
    if(!byTok.has(t))byTok.set(t,[]);byTok.get(t).push(e)}
   queue.length=0;
-  const chunks=[];
-  for(const list of byTok.values())for(let i=0;i<list.length;i+=50)chunks.push(list.slice(i,i+50));
+  const perTok=[...byTok.values()].map(list=>{const a=[];for(let i=0;i<list.length;i+=batchSize)a.push(list.slice(i,i+batchSize));return a});
+  const chunks=[];let _more=true;
+  while(_more){_more=false;for(const a of perTok){if(a.length){chunks.push(a.shift());_more=true}}} /* v237 token rotate: ek token porpor na */
   let ci=0;const requeueAll=[];let rateLimited=false;
   async function worker(){
    while(ci<chunks.length&&!workStop){
     const chunk=chunks[ci++];
+    const _gap=lastDispatch+paceMs-Date.now();lastDispatch=Date.now()+Math.max(0,_gap);
+    if(_gap>0&&!document.hidden&&!await sleepWork(_gap)){requeueAll.push(...chunk);continue} /* v237 pacing; background-e timer throttle bole skip, fetch-i pace */
     const r=await runBatch(chunk);
+    if(!r.rateLimited&&!(r.requeue||[]).some(e=>e._rl)){okStreak++;
+     if(okStreak>=10&&batchSize<25){batchSize=Math.min(25,batchSize+5);okStreak=0}} /* v237 safe hole aste aste barbe */
     if(r.rateLimited){rateLimited=true;requeueAll.push(...chunk)}
     else if(r.requeue)requeueAll.push(...r.requeue);
    }
@@ -2465,15 +2473,16 @@ async function deleteItemsIndividual(items,verb,onDone){
   if(workStop){for(const e of requeueAll)finish(e,'fail');
    for(let i=ci;i<chunks.length;i++)for(const e of chunks[i])finish(e,'fail');break}
   if(rateLimited||requeueAll.some(e=>e._rl)){
-   rlStreak++;parallel=Math.max(1,parallel-1);
-   const wait=[15000,30000,60000,120000,180000][Math.min(rlStreak-1,4)];
+   rlStreak++;parallel=1;batchSize=Math.max(10,Math.floor(batchSize/2));paceMs=Math.min(2000,paceMs*2);okStreak=0;
+   const wait=[5000,10000,20000,40000,80000][Math.min(rlStreak-1,4)]; /* v237 choto wait + slow-safe mode */
    log('⏳ Facebook busy — '+(wait/1000)+'s wait kore nijei abar try kortese, app khola rakho…');
    if(!await sleepWork(wait)){for(const e of requeueAll)finish(e,'fail');break}
   }else rlStreak=0;
   requeueAll.forEach(e=>delete e._rl);queue.push(...requeueAll);
  }
  if(workStop&&queue.length)for(const e of queue)finish(e,'fail');
- if(onDone)onDone(processed);
+ clearInterval(_tick);shown=processed;if(onDone)onDone(processed);
+ try{if(_wakeLock)_wakeLock.release()}catch(e){}
  const failed=items.filter(c=>!ok.has(c.id));
  return {ok,failed,skipped,native:false};
 }
