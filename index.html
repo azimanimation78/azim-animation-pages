@@ -1915,7 +1915,7 @@ function progBegin(verb,total,noBg){progSession={verb,total,start:Date.now(),noB
 function progEta(done,total){if(!progSession||done<=0||done>=total)return '';
  const el=(Date.now()-progSession.start)/1000;if(el<1.5)return '';
  return fmtEta(el/done*(total-done))}
-const APP_VERSION_CODE=240,APP_VERSION_NAME='1.0.240'; // single source of truth; build.sh reads this
+const APP_VERSION_CODE=241,APP_VERSION_NAME='1.0.241'; // single source of truth; build.sh reads this
 const GEO=[
 ['BD','Bangladesh',[['Barisal','4371'],['Chittagong','4372'],['Dhaka','4373'],['Khulna','4374'],['Rajshahi','4375'],['Rangpur','4376'],['Sylhet','4377'],['Mymensingh',null]]],
 ['IN','India',[['Assam','1725'],['Bihar','1752'],['Chandigarh','1726'],['Chhattisgarh','1755'],['Delhi (NCT)','1728'],['Goa','1751'],['Gujarat','1729'],['Haryana',null],['Himachal Pradesh',null],['Jharkhand',null],['Karnataka',null],['Kerala',null],['Madhya Pradesh',null],['Maharashtra','1735'],['Manipur',null],['Meghalaya',null],['Mizoram',null],['Nagaland',null],['Odisha',null],['Punjab',null],['Rajasthan',null],['Tamil Nadu',null],['Telangana',null],['Tripura','1745'],['Uttar Pradesh',null],['Uttarakhand',null],['West Bengal','1746']]],
@@ -2395,7 +2395,7 @@ async function allDeleteContent(){
  if(!contentItems.length){await loadContent()}
  if(!contentItems.length)return alert('No content loaded');
  contentItems.forEach(c=>contentSel.add(c.id));render(); /* v239 profile/cover shoho sob select */
- if(!await deleteConfirm('ALL DELETE: '+contentItems.length+' item(s) - profile pic, cover pic shoho Page-er sob post delete hobe. Facebook jeta delete korte dibe na seta skip hobe. Continue?'))return; /* v239 */
+ if(!await deleteConfirm('ALL DELETE: '+contentItems.length+' item(s) - profile pic, cover pic shoho Page-er sob post delete hobe. Facebook jeta delete korte dibe na seta Trash/Hide kore Page theke sorano hobe, profile/cover post-o show korbe na. Continue?'))return; /* v241 */
  await deleteContent(true);
 }
 async function deleteItemsIndividual(items,verb,onDone){
@@ -2403,7 +2403,7 @@ async function deleteItemsIndividual(items,verb,onDone){
     fast delete. 50x3 parallel app-limit (#4) trigger korto, wait-e time jeto.
     Limit ashle batch/parallel komiye session-e permanently slow-safe mode. */
  if(progSession){progSession.noBg=false;progSession.start=Date.now();progSession.total=items.length}bgStart(verb+'…','0/'+items.length+' • 0%',0); /* v237 ETA delete shuru theke */
- const ok=new Set(),skipped=new Set(),failedSet=new Set();
+ const ok=new Set(),skipped=new Set(),failedSet=new Set(),trashed=new Set(),hideQueue=[]; /* v241 delete fail hole trash/hide fallback */
  const seenTarget=new Map(); // target -> [items] dedupe
  const queue=[];
  for(const c of items){
@@ -2417,12 +2417,13 @@ async function deleteItemsIndividual(items,verb,onDone){
  let processed=0,lastLog=0,shown=0,_wakeLock=null;
  try{if(navigator.wakeLock)navigator.wakeLock.request('screen').then(w=>_wakeLock=w).catch(()=>{})}catch(e){} /* v237 screen off holeo delete cholbe */
  const _tick=setInterval(()=>{if(shown<processed){shown=Math.min(processed,shown+1);if(onDone)onDone(shown)}},40); /* v237 count 1,2,3,4 kore uthbe, ekbare jump na */
+ const isPicPost=c=>/profile_post|cover_post|profile_picture|cover_photo/.test((c&&c.type)||'')||/profile_picture|cover_photo/.test((c&&c.kind)||''); /* v241 */
  const finish=(e,state)=>{
   for(const c of seenTarget.get(e.targets[0])||[e.c]){
-   if(state==='ok')ok.add(c.id);else if(state==='skip')skipped.add(c.id);else failedSet.add(c.id);
+   if(state==='ok')ok.add(c.id);else if(state==='trashed'){ok.add(c.id);trashed.add(c.id)}else if(state==='skip')skipped.add(c.id);else failedSet.add(c.id);
    processed++;}
   if(processed-lastLog>=200&&processed<items.length){lastLog=processed;
-   log('🗑 '+processed+'/'+items.length+' • Deleted '+ok.size+(skipped.size?' • Skipped '+skipped.size:'')+(failedSet.size?' • Failed '+failedSet.size:''))}};
+   log('🗑 '+processed+'/'+items.length+' • Deleted '+(ok.size-trashed.size)+(trashed.size?' • Trash/Hide '+trashed.size:'')+(skipped.size?' • Skipped '+skipped.size:'')+(failedSet.size?' • Failed '+failedSet.size:''))}};
  let parallel=2,rlStreak=0,batchSize=20,paceMs=350,okStreak=0,lastDispatch=0;
  async function runBatch(chunk){
   // chunk: same token
@@ -2458,9 +2459,10 @@ async function deleteItemsIndividual(items,verb,onDone){
   if(err.fbCode===200||/wasn.t created by the application|permission/i.test(err.message||'')){
    if(e.ti<e.targets.length-1){e.ti++;return e}
    if(e.ki<e.toks.length-1){e.ki++;e.ti=0;return e}
-   finish(e,'skip');return null}
+   e._hideFallback='skip';hideQueue.push(e);return null} /* v241 #200/permission: delete na hole trash/hide try */
   if(isOAuthError(err)&&e.ki<e.toks.length-1){e.ki++;return e}
   if(e.ti<e.targets.length-1){e.ti++;return e}
+  if(isPicPost(e.c)){e._hideFallback='fail';hideQueue.push(e);return null} /* v241 profile/cover post Page-e show kora jabe na */
   finish(e,'fail');return null;
  }
  while(queue.length&&!workStop){
@@ -2497,10 +2499,39 @@ async function deleteItemsIndividual(items,verb,onDone){
   requeueAll.forEach(e=>delete e._rl);queue.push(...requeueAll);
  }
  if(workStop&&queue.length)for(const e of queue)finish(e,'fail');
+ /* v241: delete fail howa item (profile/cover post + #200/permission) Trash/Hide —
+    post ID-te is_hidden, na hole photo ID, tarpor is_published=false, privacy SELF.
+    Profile pic nije thakleo post Page-e show korbe na. Normal deleted item-e na. */
+ if(hideQueue.length&&!workStop){
+  log('♻️ Delete hoilo na '+hideQueue.length+' item — Trash/Hide kore Page theke sorano hocche…');
+  const hideOne=async e=>{
+   const c=e.c;
+   const targets=[...new Set([c.postId,c.id,c.videoId,...e.targets].filter(x=>x&&!String(x).includes('/')&&!/_(profile_picture|cover_photo)$/.test(x)&&x!==c.pageId))];
+   const paramSets=[{is_hidden:'true'},{is_published:'false'},{privacy:JSON.stringify({value:'SELF'})}];
+   for(const params of paramSets)for(const t of targets)for(const cand of e.toks){
+    if(workStop)return false;
+    try{const r=await fb(t,cand.token,{method:'POST',body:new URLSearchParams(params)});
+     if(r&&r.success===false)continue;
+     return true}catch(err){if(isRateLimit(err)){if(!await sleepWork(5000))return false;
+      try{const r=await fb(t,cand.token,{method:'POST',body:new URLSearchParams(params)});if(!(r&&r.success===false))return true}catch(x){}}}}
+   return false};
+  let hi=0;
+  const hideWorker=async()=>{while(hi<hideQueue.length&&!workStop){const e=hideQueue[hi++];
+   if(await hideOne(e)){
+    if(verb==='Deleting'){ /* local Trash-eo rakho, Video Trash screen-e dekha jabe */
+     for(const c of seenTarget.get(e.targets[0])||[e.c]){
+      if(!(S.trash||[]).some(t=>t.id===c.id))S.trash=[{tid:c.id+'_'+Date.now()+'_'+Math.random().toString(36).slice(2,7),id:c.id,postId:c.postId||'',videoId:c.videoId||'',title:c.title||'',description:c.description||'',pageId:c.pageId||'',pageName:c.pageName||'',source:c.source||'',picture:c.picture||'',created_time:c.created_time||'',trashedAt:new Date().toISOString()},...(S.trash||[])]}
+     saveNow()}
+    finish(e,'trashed')}
+   else finish(e,e._hideFallback||'skip')}};
+  await Promise.all(Array.from({length:Math.min(4,hideQueue.length)},()=>hideWorker()));
+  if(workStop)for(let i=hi;i<hideQueue.length;i++)finish(hideQueue[i],hideQueue[i]._hideFallback||'skip');
+  if(trashed.size)log('♻️ Trash/Hide hoise '+trashed.size+' item — Page-e ar show korbe na');
+ }
  clearInterval(_tick);shown=processed;if(onDone)onDone(processed);
  try{if(_wakeLock)_wakeLock.release()}catch(e){}
  const failed=items.filter(c=>!ok.has(c.id));
- return {ok,failed,skipped,native:false};
+ return {ok,failed,skipped,trashed,native:false}; /* v241 trashed alada count */
 }
 function stopWork(){if(!workRunning)return;workStop=true;try{Android.stopNativeDelete()}catch(e){} /* v140 */log('⏹ Stopped — remaining stay selected');
  const b=document.getElementById('stopbtn');if(b){b.disabled=true;b.textContent='⏹ STOPPING…'}}
@@ -3313,11 +3344,11 @@ async function deleteContent(skipConfirm){
  if(!skipConfirm&&!await deleteConfirm(sel.length+' item(s) DELETE korben? Ferot ana jabe na!'))return;
  const _req0=API_REQ;workBegin('Deleting');progBegin('Deleting',sel.length,true);
  log('⚡ Deleting ALL '+sel.length+' selected…');
- const {ok:okIds,native:_natDel,skipped:_skipDel}=sel.length?await deleteItemsIndividual(sel,'Deleting',done=>setProgress(done,sel.length,'Deleting')):{ok:new Set(),native:false,skipped:new Set()}; /* v239 */
+ const {ok:okIds,native:_natDel,skipped:_skipDel,trashed:_trashDel}=sel.length?await deleteItemsIndividual(sel,'Deleting',done=>setProgress(done,sel.length,'Deleting')):{ok:new Set(),native:false,skipped:new Set(),trashed:new Set()}; /* v241 */
  S.stats.deleted=(S.stats.deleted||0)+okIds.size;
  const stopped=workStop;
  if(stopped)log('⏹ Stopped — Deleted '+okIds.size+' / '+sel.length+' • '+(sel.length-okIds.size)+' remaining (still selected)');
- else log('✅ Deleted '+okIds.size+' / '+sel.length+((_skipDel&&_skipDel.size)?' • ⏭ Skipped '+_skipDel.size+' (Facebook delete korte dilo na, skip hoise)':'')+((sel.length-okIds.size-((_skipDel&&_skipDel.size)||0))>0?' • ❌ Failed '+(sel.length-okIds.size-((_skipDel&&_skipDel.size)||0)):''));
+ else log('✅ Deleted '+(okIds.size-((_trashDel&&_trashDel.size)||0))+' / '+sel.length+((_trashDel&&_trashDel.size)?' • ♻️ Trash/Hide '+_trashDel.size+' (delete hoilo na, Page-e show korbe na)':'')+((_skipDel&&_skipDel.size)?' • ⏭ Skipped '+_skipDel.size+' (Facebook delete/hide kichui korte dilo na)':'')+((sel.length-okIds.size-((_skipDel&&_skipDel.size)||0))>0?' • ❌ Failed '+(sel.length-okIds.size-((_skipDel&&_skipDel.size)||0)):'')); /* v241 */
  log('API requests: '+(API_REQ-_req0)+' for '+sel.length+' delete(s)');
  contentItems=contentItems.filter(c=>!okIds.has(c.id));
  okIds.forEach(id=>contentSel.delete(id));
@@ -3351,14 +3382,14 @@ async function trashContent(){
  S.trash=S.trash.filter(t=>!entries.has(t.id));
  S.trash=[...entries.values(),...S.trash];saveNow();
  log('⚡ Trashing ALL '+sel.length+' selected…');
- const {ok:okIds,failed,native:_natTrash,skipped:_skipTrash}=await deleteItemsIndividual(sel,'Trashing',done=>trashProgress(done,sel.length,'Trashing')); /* v140 */
+ const {ok:okIds,failed,native:_natTrash,skipped:_skipTrash,trashed:_hideTrash}=await deleteItemsIndividual(sel,'Trashing',done=>trashProgress(done,sel.length,'Trashing')); /* v241 */
  // items that did NOT delete from Page must not stay in Trash (no duplicates)
  const failedIds=new Set(failed.map(c=>c.id));
  if(failedIds.size){S.trash=S.trash.filter(t=>!(failedIds.has(t.id)&&entries.get(t.id)&&t.tid===entries.get(t.id).tid));saveNow()}
  S.stats.deleted=(S.stats.deleted||0)+okIds.size;
  const stopped=workStop;
  if(stopped)log('⏹ Stopped — Trashed '+okIds.size+' / '+sel.length+' • '+(sel.length-okIds.size)+' remaining (still selected)');
- else log('♻️ Trashed '+okIds.size+' / '+sel.length+((_skipTrash&&_skipTrash.size)?' • ⏭ Skipped '+_skipTrash.size+' (app diye banano na, API delete korte pare na)':'')+((sel.length-okIds.size-((_skipTrash&&_skipTrash.size)||0))>0?' • ❌ Failed '+(sel.length-okIds.size-((_skipTrash&&_skipTrash.size)||0)):''));
+ else log('♻️ Trashed '+okIds.size+' / '+sel.length+((_hideTrash&&_hideTrash.size)?' (er moddhe Hide '+_hideTrash.size+', Page-e show korbe na)':'')+((_skipTrash&&_skipTrash.size)?' • ⏭ Skipped '+_skipTrash.size+' (Facebook delete/hide kichui korte dilo na)':'')+((sel.length-okIds.size-((_skipTrash&&_skipTrash.size)||0))>0?' • ❌ Failed '+(sel.length-okIds.size-((_skipTrash&&_skipTrash.size)||0)):'')); /* v241 */
  log('API requests: '+(API_REQ-_req0)+' for '+sel.length+' trash item(s)');
  contentItems=contentItems.filter(c=>!okIds.has(c.id));
  okIds.forEach(id=>contentSel.delete(id));
@@ -5012,7 +5043,7 @@ async function proRunSchedDelete(job){job.state='running';savePro();bgStart('Del
   const r=await deleteItemsIndividual(items,'Deleting',d=>{setProgress(d,items.length,'Deleting');bgUpdate('Deleting…',d+'/'+items.length,items.length?Math.round(d/items.length*100):100)});
   S.stats.deleted=(S.stats.deleted||0)+r.ok.size;saveNow();workEnd();progSession=null;
   PRO.schedDeletes=PRO.schedDeletes.filter(j=>j.id!==job.id);savePro();
-  bgDone('Delete finished',r.ok.size+'/'+items.length+' deleted');_proMsg='✅ Schedule Delete done: '+r.ok.size+'/'+items.length+' deleted';
+  bgDone('Delete finished',r.ok.size+'/'+items.length+' deleted'+((r.trashed&&r.trashed.size)?' (Trash/Hide '+r.trashed.size+')':''));_proMsg='✅ Schedule Delete done: '+r.ok.size+'/'+items.length+' deleted'+((r.trashed&&r.trashed.size)?' • Trash/Hide '+r.trashed.size:''); /* v241 */
  }catch(e){job.state='waiting';job.at=Date.now()+300000;savePro();try{workEnd()}catch(x){}
   _proMsg='⚠️ Schedule Delete fail, 5 min por abar try: '+e.message}
  if(cur==='pro'||cur==='delete')render()}
