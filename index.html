@@ -1890,7 +1890,7 @@ function progBegin(verb,total,noBg){progSession={verb,total,start:Date.now(),noB
 function progEta(done,total){if(!progSession||done<=0||done>=total)return '';
  const el=(Date.now()-progSession.start)/1000;if(el<1.5)return '';
  return fmtEta(el/done*(total-done))}
-const APP_VERSION_CODE=232,APP_VERSION_NAME='1.0.232'; // single source of truth; build.sh reads this
+const APP_VERSION_CODE=233,APP_VERSION_NAME='1.0.233'; // single source of truth; build.sh reads this
 const GEO=[
 ['BD','Bangladesh',[['Barisal','4371'],['Chittagong','4372'],['Dhaka','4373'],['Khulna','4374'],['Rajshahi','4375'],['Rangpur','4376'],['Sylhet','4377'],['Mymensingh',null]]],
 ['IN','India',[['Assam','1725'],['Bihar','1752'],['Chandigarh','1726'],['Chhattisgarh','1755'],['Delhi (NCT)','1728'],['Goa','1751'],['Gujarat','1729'],['Haryana',null],['Himachal Pradesh',null],['Jharkhand',null],['Karnataka',null],['Kerala',null],['Madhya Pradesh',null],['Maharashtra','1735'],['Manipur',null],['Meghalaya',null],['Mizoram',null],['Nagaland',null],['Odisha',null],['Punjab',null],['Rajasthan',null],['Tamil Nadu',null],['Telangana',null],['Tripura','1745'],['Uttar Pradesh',null],['Uttarakhand',null],['West Bengal','1746']]],
@@ -2561,6 +2561,13 @@ function smartHashtags(title,filename,caption){
  }
  return out.slice(0,8);
 }
+/* v233 Country Tag: ekta desh select korle sob Page-er video-te feed_targeting + desher hashtag */
+const COUNTRY_TAGS=[['','None'],['PH','Philippines'],['US','USA'],['IN','India'],['BD','Bangladesh'],['ID','Indonesia'],['VN','Vietnam'],['TH','Thailand'],['MY','Malaysia'],['PK','Pakistan'],['NP','Nepal'],['LK','Sri Lanka'],['GB','UK'],['CA','Canada'],['AU','Australia'],['SA','Saudi Arabia'],['AE','UAE'],['BR','Brazil'],['MX','Mexico'],['NG','Nigeria'],['EG','Egypt']];
+function countryTag(){const c=(S.settings&&S.settings.countryTag)||'';const f=COUNTRY_TAGS.find(x=>x[0]===c);return f&&f[0]?{code:f[0],name:f[1]}:null}
+function feedTargetingObj(){const t=countryTag();return t?{geo_locations:{countries:[t.code]}}:null}
+function setCountryTag(v){S.settings.countryTag=v||'';saveNow()}
+function countryTagRow(){const cur=(S.settings&&S.settings.countryTag)||'';
+ return `<div class="toggle"><div style="white-space:nowrap"><span class="tic">🌐</span>Country Tag</div><select id="countrytag" onchange="setCountryTag(this.value)" style="flex:1;min-width:0;margin-left:10px;padding:8px;border-radius:10px;font-weight:700">${COUNTRY_TAGS.map(c=>`<option value="${c[0]}" ${c[0]===cur?'selected':''}>${c[1]}${c[0]?' ('+c[0]+')':''}</option>`).join('')}</select></div>`}
 function descWithHashtags(caption,title,filename){
  /* v208 FINAL: TOTAL 5 hashtags on every video, never duplicated:
     1 drama/title-specific smart hashtag
@@ -2588,6 +2595,8 @@ function descWithHashtags(caption,title,filename){
   used.add(t);tags.push(t);count++;
  }
  if(tags.length)desc+=(desc?'\n':'')+tags.join(' ');
+ const _ct=countryTag(); /* v233 search-er jonno desher hashtag, duplicate na */
+ if(_ct){const ht='#'+_ct.name.replace(/[^A-Za-z]/g,'');if(!desc.toLowerCase().includes(ht.toLowerCase()))desc+=(desc?' ':'')+ht}
  return desc;
 }
 function hashPreviewText(){return ''}
@@ -2628,6 +2637,7 @@ function renderUpload(m,auto){
  <div class="mediatitles" id="mediatitles" style="display:${mediaOpen?'block':'none'}">${mediaTitlesHtml()}</div>`:''}
  ${toggleRow('geo','<span class="tic">⇄</span>Geo targeting')}
  ${S.toggles.geo?geoPanel():''}
+ ${countryTagRow()}
  ${toggleRow('anti','<span class="tic">⛉</span>Anti-Duplicate')}
  ${toggleRow('hash','<span class="tic">#</span>Auto Hashtags')}
  ${toggleRow('bulk','<span class="tic">▦</span>Bulk Separate')}
@@ -2727,10 +2737,15 @@ async function resumableVideo(p,f,meta,onBytes){
   fd.append('upload_session_id',sid);
   fd.append('title',meta.title);fd.append('description',meta.desc);
   if(meta.targeting)fd.append('targeting',JSON.stringify(meta.targeting));
+  if(meta.feedTargeting&&!meta._noFeed)fd.append('feed_targeting',JSON.stringify(meta.feedTargeting)); /* v233 */
   if(meta.published!==undefined)fd.append('published',meta.published);
   if(meta.schedTs)fd.append('scheduled_publish_time',String(meta.schedTs));
   return fd};
- const fin=await xhrRetry(base,p.token,mkF);
+ let fin;
+ try{fin=await xhrRetry(base,p.token,mkF)}
+ catch(e){if(!meta.feedTargeting||/Stopped/.test(e.message))throw e;
+  meta._noFeed=1;log('⚠️ Country Tag feed_targeting rejected, tag chara finish: '+p.name); /* v233 upload fail na */
+  fin=await xhrRetry(base,p.token,mkF)}
  return {id:fin.id||vid};
 }
 
@@ -2794,6 +2809,7 @@ async function startUpload(scheduleBtn){
   if(S.geo.countries.length)targeting.geo_locations.countries=S.geo.countries;
   if(regions.length)targeting.geo_locations.regions=regions;
  }
+ const feedTargeting=feedTargetingObj(); /* v233 */
  const schedEl=$('schedtime');
  const schedTs=(scheduleBtn||S.toggles.schedule)&&schedEl&&schedEl.value?Math.floor(new Date(schedEl.value).getTime()/1000):null;
  const jobs=buildUploadJobs(mediaFiles,pages,!!S.toggles.bulk); /* v92 */
@@ -2808,8 +2824,9 @@ async function startUpload(scheduleBtn){
     wm:S.toggles.watermark?1:0, /* v189 Upload ON = watermark, master switch cannot silently block */wmPos:wmCfg().pos,wmSize:wmCfg().size,wmOpacity:wmCfg().opacity, /* v188 Page-name watermark */
     name:j.f.name,type:j.f.type,size:j.f.size,title,
     desc:descWithHashtags(caption,mediaTitles[j.fi]||caption||title,j.f.name),
-    targeting:targeting?JSON.stringify(targeting):'',tab:S.tab,schedTs:schedTs||0,
+    targeting:targeting?JSON.stringify(targeting):'',feedTargeting:feedTargeting?JSON.stringify(feedTargeting):'',tab:S.tab,schedTs:schedTs||0, /* v233 */
     comment:(S.toggles.comment&&S.autoComment)?S.autoComment:''}});
+  {const _ct=countryTag();if(_ct)log('🌐 Country Tag: '+_ct.name+' ('+_ct.code+') — sob Page-e #'+_ct.name.replace(/[^A-Za-z]/g,''))} /* v233 */
   log((!S.toggles.anti&&!S.toggles.outro&&!S.toggles.watermark)?'🎬 Full quality: original video file upload, no re-encode':'⚠️ Anti/Outro/Watermark ON: video re-encode hobe, quality ektu komte pare'); /* v232 */
   let started=false;try{started=Android.startNativeUpload(JSON.stringify(njobs),8)}catch(e){} /* v232: 8 parallel pages, fast */
   if(!started){uploading=false;alert('Upload start failed');render();return}
@@ -2869,6 +2886,7 @@ async function startUpload(scheduleBtn){
  let _nextStart=0,_started=0;const _paintIv=setInterval(()=>paint(),1000);
  bgUpdate('Uploading…','0/'+jobs.length+' • 0%',0,true);
  uploadStartLog(conc); /* v127 */
+ {const _ct=countryTag();if(_ct)log('🌐 Country Tag: '+_ct.name+' ('+_ct.code+') — feed_targeting + #'+_ct.name.replace(/[^A-Za-z]/g,''))} /* v233 */
  let done=0,ok=0,fail=0,idx=0,lastPaint=0;
  const upStart=Date.now();let etaTxt='';
  function paint(){
@@ -2900,7 +2918,7 @@ async function startUpload(scheduleBtn){
     const jobDesc=descWithHashtags(caption,mediaTitles[fi]||caption||title,f.name);
     let j;
     if(f.type.startsWith('video/')&&S.tab!=='Post'&&f.size>8*1024*1024){
-     j=await resumableVideo(p,f,{title,desc:jobDesc,targeting,
+     j=await resumableVideo(p,f,{title,desc:jobDesc,targeting,feedTargeting, /* v233 */
       published:(S.tab==='Story'||schedTs)?'false':undefined,schedTs},
       b=>{job.sent=b;paint()});
     }else{
@@ -2909,19 +2927,23 @@ async function startUpload(scheduleBtn){
       if(S.tab==='Post'&&f.type.startsWith('image/')){
        fd.append('source',f);fd.append('caption',jobDesc);
        if(targeting)fd.append('targeting',JSON.stringify(targeting));
+       if(feedTargeting&&!job._noFeed)fd.append('feed_targeting',JSON.stringify(feedTargeting)); /* v233 */
        url='https://graph.facebook.com/v21.0/'+p.id+'/photos';
       }else if(S.tab==='Post'&&!f.type.startsWith('video/')){
        fd.append('message',jobDesc);url='https://graph.facebook.com/v21.0/'+p.id+'/feed';
       }else{
        fd.append('source',f);fd.append('title',title);fd.append('description',jobDesc);
        if(targeting)fd.append('targeting',JSON.stringify(targeting));
+       if(feedTargeting&&!job._noFeed)fd.append('feed_targeting',JSON.stringify(feedTargeting)); /* v233 */
        if(S.tab==='Story')fd.append('published','false');
        if(schedTs){fd.append('published','false');fd.append('scheduled_publish_time',String(schedTs))}
        url='https://graph-video.facebook.com/v21.0/'+p.id+'/videos';
       }
       return fd};
-     const fd=mk();
-     j=await xhrRetry(url,p.token,mk,b=>{job.sent=b;paint()});
+     try{j=await xhrRetry(url,p.token,mk,b=>{job.sent=b;paint()})}
+     catch(e){if(!feedTargeting||/Stopped/.test(e.message))throw e;
+      job._noFeed=1;log('⚠️ Country Tag feed_targeting rejected, tag chara upload: '+p.name); /* v233 */
+      j=await xhrRetry(url,p.token,mk,b=>{job.sent=b;paint()})}
     }
     job.sent=f.size;job.state='done';paint();paintQueue();
     const id=j.id||j.post_id||'ok';
