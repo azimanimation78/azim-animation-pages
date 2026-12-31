@@ -1890,7 +1890,7 @@ function progBegin(verb,total,noBg){progSession={verb,total,start:Date.now(),noB
 function progEta(done,total){if(!progSession||done<=0||done>=total)return '';
  const el=(Date.now()-progSession.start)/1000;if(el<1.5)return '';
  return fmtEta(el/done*(total-done))}
-const APP_VERSION_CODE=233,APP_VERSION_NAME='1.0.233'; // single source of truth; build.sh reads this
+const APP_VERSION_CODE=234,APP_VERSION_NAME='1.0.234'; // single source of truth; build.sh reads this
 const GEO=[
 ['BD','Bangladesh',[['Barisal','4371'],['Chittagong','4372'],['Dhaka','4373'],['Khulna','4374'],['Rajshahi','4375'],['Rangpur','4376'],['Sylhet','4377'],['Mymensingh',null]]],
 ['IN','India',[['Assam','1725'],['Bihar','1752'],['Chandigarh','1726'],['Chhattisgarh','1755'],['Delhi (NCT)','1728'],['Goa','1751'],['Gujarat','1729'],['Haryana',null],['Himachal Pradesh',null],['Jharkhand',null],['Karnataka',null],['Kerala',null],['Madhya Pradesh',null],['Maharashtra','1735'],['Manipur',null],['Meghalaya',null],['Mizoram',null],['Nagaland',null],['Odisha',null],['Punjab',null],['Rajasthan',null],['Tamil Nadu',null],['Telangana',null],['Tripura','1745'],['Uttar Pradesh',null],['Uttarakhand',null],['West Bengal','1746']]],
@@ -2370,45 +2370,100 @@ async function allDeleteContent(){
  await deleteContent(true);
 }
 async function deleteItemsIndividual(items,verb,onDone){
- /* v140: native DeleteService - background/screen off holeo JS timer
-    throttle-e slow na, foreground-er moto 20 parallel speed. */
- if(window.Android&&typeof Android.startNativeDelete==='function'){
-  try{
-   const payload=items.map(c=>{const t=tokenCandidates(c);
-    return {id:c.id,postId:c.postId||c.id,
-     pageToken:(t.find(x=>x.type==='page')||{}).token||'',
-     userToken:(t.find(x=>x.type==='user')||{}).token||''}});
-   if(Android.startNativeDelete(JSON.stringify(payload),verb)){
-    let seen=0,st={},_lastDone=-1;
-    const _natOk=await new Promise(res=>{let _ticks=0;const iv=setInterval(()=>{_ticks++;
-     try{st=JSON.parse(Android.deleteStatus())}catch(e){}
-     if((st.log||[]).length>seen){logLines((st.log||[]).slice(seen));seen=(st.log||[]).length} /* v232 change holei paint */
-     if(onDone&&(st.done||0)!==_lastDone){_lastDone=st.done||0;onDone(_lastDone)}
-     if(!st.running&&(st.total||0)>0){clearInterval(iv);res(true)}else if(_ticks>80&&!(st.total>0)){clearInterval(iv);res(false)}
-    },250)}); /* v232 fast progress */
-    if(!_natOk)throw new Error('native delete no response');
-    API_REQ+=st.req||0;
-    const okIds=new Set(st.okIds||[]);
-    const failedN=items.filter(c=>!okIds.has(c.id));
-    return {ok:okIds,failed:failedN,native:true};
-   }
-  }catch(e){}
+ /* v234: batch delete - 50 item ek request-e, #200 skip, limit-e auto-wait.
+    Native ekta-ekta try kore slow chilo + limit khaito, tai JS batch primary. */
+ if(progSession)progSession.noBg=false;bgStart(verb+'…','0/'+items.length+' • 0%',0);
+ const ok=new Set(),skipped=new Set(),failedSet=new Set();
+ const seenTarget=new Map(); // target -> [items] dedupe
+ const queue=[];
+ for(const c of items){
+  const targets=[...new Set([c.postId,c.id,c.videoId].filter(Boolean))];
+  const toks=tokenCandidates(c);
+  const key=targets[0];
+  if(seenTarget.has(key)){seenTarget.get(key).push(c);continue}
+  seenTarget.set(key,[c]);
+  queue.push({c,targets,toks,ti:0,ki:0,tries:0});
  }
- if(progSession)progSession.noBg=false;bgStart(verb+'…','0/'+items.length+' • 0%',0); /* v141 fallback: native na hole ekta Work notification */
- const ok=new Set();const failed=[];let idx=0,processed=0;
- async function worker(){
-  while(idx<items.length){
-   if(workStop)break;
-   const c=items[idx++];
-   try{await deleteOneItem(c,verb);ok.add(c.id);log('✓ Deleted')}
-   catch(e){if(!workStop&&!/Stopped/.test(e.message))log('❌ '+c.id+': '+e.message);failed.push(c)}
-   processed++;if(onDone)onDone(processed);
+ let processed=0,lastLog=0;
+ const finish=(e,state)=>{
+  for(const c of seenTarget.get(e.targets[0])||[e.c]){
+   if(state==='ok')ok.add(c.id);else if(state==='skip')skipped.add(c.id);else failedSet.add(c.id);
+   processed++;}
+  if(onDone)onDone(processed);
+  if(processed-lastLog>=200&&processed<items.length){lastLog=processed;
+   log('🗑 '+processed+'/'+items.length+' • Deleted '+ok.size+(skipped.size?' • Skipped '+skipped.size:'')+(failedSet.size?' • Failed '+failedSet.size:''))}};
+ let parallel=3,rlStreak=0;
+ async function runBatch(chunk){
+  // chunk: same token
+  const token=chunk[0].toks[chunk[0].ki].token;
+  const batch=chunk.map(e=>({method:'DELETE',relative_url:e.targets[e.ti]}));
+  const body=new URLSearchParams({access_token:token,batch:JSON.stringify(batch)});
+  let res;
+  try{res=await fb('',token,{method:'POST',body})}
+  catch(err){
+   if(isRateLimit(err))return {rateLimited:true};
+   // batch endpoint fail: ekta ekta fallback ei chunk-er jonno
+   for(const e of chunk){
+    if(workStop){finish(e,'fail');continue}
+    try{await fb(e.targets[e.ti],token,{method:'DELETE'});finish(e,'ok')}
+    catch(e2){handleErr(e,e2)}}
+   return {};
   }
+  if(!Array.isArray(res)){for(const e of chunk)finish(e,'fail');return {}}
+  const requeue=[];
+  res.forEach((r,i)=>{
+   const e=chunk[i];if(!e)return;
+   let b={};try{b=typeof r.body==='string'?JSON.parse(r.body):(r.body||{})}catch(x){}
+   if(r.code>=200&&r.code<300&&(b===true||b.success!==false)){finish(e,'ok');return}
+   const err=new Error((b.error&&b.error.message)||('HTTP '+r.code));
+   err.fbCode=b.error&&b.error.code;err.status=r.code;
+   if(isRateLimit(err)){e._rl=true;requeue.push(e);return}
+   const nxt=handleErr(e,err);if(nxt)requeue.push(nxt);
+  });
+  return {requeue};
  }
- await Promise.all(Array.from({length:Math.min(30,items.length)},()=>worker())); /* v232 delete faster, rate-limit wait ache */
- if(workStop){while(idx<items.length)failed.push(items[idx++]);
-  processed=items.length;if(onDone)onDone(processed)}
- return {ok,failed};
+ function handleErr(e,err){
+  // #200 / permission: onno target (videoId) thakle ekbar, na hole skip - retry na
+  if(err.fbCode===200||/wasn.t created by the application|permission/i.test(err.message||'')){
+   if(e.ti<e.targets.length-1){e.ti++;return e}
+   if(e.ki<e.toks.length-1){e.ki++;e.ti=0;return e}
+   finish(e,'skip');return null}
+  if(isOAuthError(err)&&e.ki<e.toks.length-1){e.ki++;return e}
+  if(e.ti<e.targets.length-1){e.ti++;return e}
+  finish(e,'fail');return null;
+ }
+ while(queue.length&&!workStop){
+  // token onujayi chunk banao (50 kore)
+  const byTok=new Map();
+  for(const e of queue){const t=e.toks[e.ki]?e.toks[e.ki].token:'';
+   if(!byTok.has(t))byTok.set(t,[]);byTok.get(t).push(e)}
+  queue.length=0;
+  const chunks=[];
+  for(const list of byTok.values())for(let i=0;i<list.length;i+=50)chunks.push(list.slice(i,i+50));
+  let ci=0;const requeueAll=[];let rateLimited=false;
+  async function worker(){
+   while(ci<chunks.length&&!workStop){
+    const chunk=chunks[ci++];
+    const r=await runBatch(chunk);
+    if(r.rateLimited){rateLimited=true;requeueAll.push(...chunk)}
+    else if(r.requeue)requeueAll.push(...r.requeue);
+   }
+  }
+  await Promise.all(Array.from({length:Math.min(parallel,chunks.length)},()=>worker()));
+  if(workStop){for(const e of requeueAll)finish(e,'fail');
+   for(let i=ci;i<chunks.length;i++)for(const e of chunks[i])finish(e,'fail');break}
+  if(rateLimited||requeueAll.some(e=>e._rl)){
+   rlStreak++;parallel=Math.max(1,parallel-1);
+   const wait=[15000,30000,60000,120000,180000][Math.min(rlStreak-1,4)];
+   log('⏳ Facebook busy — '+(wait/1000)+'s wait kore nijei abar try kortese, app khola rakho…');
+   if(!await sleepWork(wait)){for(const e of requeueAll)finish(e,'fail');break}
+  }else rlStreak=0;
+  requeueAll.forEach(e=>delete e._rl);queue.push(...requeueAll);
+ }
+ if(workStop&&queue.length)for(const e of queue)finish(e,'fail');
+ if(onDone)onDone(processed);
+ const failed=items.filter(c=>!ok.has(c.id));
+ return {ok,failed,skipped,native:false};
 }
 function stopWork(){if(!workRunning)return;workStop=true;try{Android.stopNativeDelete()}catch(e){} /* v140 */log('⏹ Stopped — remaining stay selected');
  const b=document.getElementById('stopbtn');if(b){b.disabled=true;b.textContent='⏹ STOPPING…'}}
@@ -3214,14 +3269,14 @@ async function deleteContent(skipConfirm){
  log('⚡ Deleting ALL '+sel.length+' selected…');
  const _special=sel.filter(c=>c.kind==='profile_picture'||c.kind==='cover_photo');
  const _normal=sel.filter(c=>!_special.includes(c));
- const {ok:okIds,native:_natDel}=_normal.length?await deleteItemsIndividual(_normal,'Deleting',done=>setProgress(done,sel.length,'Deleting')):{ok:new Set(),native:false}; /* v140+v210 */
+ const {ok:okIds,native:_natDel,skipped:_skipDel}=_normal.length?await deleteItemsIndividual(_normal,'Deleting',done=>setProgress(done,sel.length,'Deleting')):{ok:new Set(),native:false,skipped:new Set()}; /* v140+v210 */
  for(const c of _special){try{await deleteOneItem(c,'Deleting');okIds.add(c.id);log('✓ Deleted '+c.title+' ('+c.pageName+')')}
   catch(e){log('❌ '+c.title+' ('+c.pageName+'): '+e.message)}
   setProgress(okIds.size,sel.length,'Deleting')}
  S.stats.deleted=(S.stats.deleted||0)+okIds.size;
  const stopped=workStop;
  if(stopped)log('⏹ Stopped — Deleted '+okIds.size+' / '+sel.length+' • '+(sel.length-okIds.size)+' remaining (still selected)');
- else log('✅ Deleted '+okIds.size+' / '+sel.length+(okIds.size<sel.length?' • ❌ Failed '+(sel.length-okIds.size):''));
+ else log('✅ Deleted '+okIds.size+' / '+sel.length+((_skipDel&&_skipDel.size)?' • ⏭ Skipped '+_skipDel.size+' (app diye banano na, Facebook API delete korte pare na — Facebook app theke delete korte hobe)':'')+((sel.length-okIds.size-((_skipDel&&_skipDel.size)||0))>0?' • ❌ Failed '+(sel.length-okIds.size-((_skipDel&&_skipDel.size)||0)):''));
  log('API requests: '+(API_REQ-_req0)+' for '+sel.length+' delete(s)');
  contentItems=contentItems.filter(c=>!okIds.has(c.id));
  okIds.forEach(id=>contentSel.delete(id));
@@ -3255,14 +3310,14 @@ async function trashContent(){
  S.trash=S.trash.filter(t=>!entries.has(t.id));
  S.trash=[...entries.values(),...S.trash];saveNow();
  log('⚡ Trashing ALL '+sel.length+' selected…');
- const {ok:okIds,failed,native:_natTrash}=await deleteItemsIndividual(sel,'Trashing',done=>trashProgress(done,sel.length,'Trashing')); /* v140 */
+ const {ok:okIds,failed,native:_natTrash,skipped:_skipTrash}=await deleteItemsIndividual(sel,'Trashing',done=>trashProgress(done,sel.length,'Trashing')); /* v140 */
  // items that did NOT delete from Page must not stay in Trash (no duplicates)
  const failedIds=new Set(failed.map(c=>c.id));
  if(failedIds.size){S.trash=S.trash.filter(t=>!(failedIds.has(t.id)&&entries.get(t.id)&&t.tid===entries.get(t.id).tid));saveNow()}
  S.stats.deleted=(S.stats.deleted||0)+okIds.size;
  const stopped=workStop;
  if(stopped)log('⏹ Stopped — Trashed '+okIds.size+' / '+sel.length+' • '+(sel.length-okIds.size)+' remaining (still selected)');
- else log('♻️ Trashed '+okIds.size+' / '+sel.length+(okIds.size<sel.length?' • ❌ Failed '+(sel.length-okIds.size):''));
+ else log('♻️ Trashed '+okIds.size+' / '+sel.length+((_skipTrash&&_skipTrash.size)?' • ⏭ Skipped '+_skipTrash.size+' (app diye banano na, API delete korte pare na)':'')+((sel.length-okIds.size-((_skipTrash&&_skipTrash.size)||0))>0?' • ❌ Failed '+(sel.length-okIds.size-((_skipTrash&&_skipTrash.size)||0)):''));
  log('API requests: '+(API_REQ-_req0)+' for '+sel.length+' trash item(s)');
  contentItems=contentItems.filter(c=>!okIds.has(c.id));
  okIds.forEach(id=>contentSel.delete(id));
