@@ -2603,7 +2603,7 @@ function progBegin(verb,total,noBg){progSession={verb,total,start:Date.now(),noB
 function progEta(done,total){if(!progSession||done<=0||done>=total)return '';
  const el=(Date.now()-progSession.start)/1000;if(el<1.5)return '';
  return fmtEta(el/done*(total-done))}
-const APP_VERSION_CODE=257,APP_VERSION_NAME='1.0.257'; // single source of truth; build.sh reads this
+const APP_VERSION_CODE=258,APP_VERSION_NAME='1.0.258'; // single source of truth; build.sh reads this
 const GEO=[
 ['BD','Bangladesh',[['Barisal','4371'],['Chittagong','4372'],['Dhaka','4373'],['Khulna','4374'],['Rajshahi','4375'],['Rangpur','4376'],['Sylhet','4377'],['Mymensingh',null]]],
 ['IN','India',[['Assam','1725'],['Bihar','1752'],['Chandigarh','1726'],['Chhattisgarh','1755'],['Delhi (NCT)','1728'],['Goa','1751'],['Gujarat','1729'],['Haryana',null],['Himachal Pradesh',null],['Jharkhand',null],['Karnataka',null],['Kerala',null],['Madhya Pradesh',null],['Maharashtra','1735'],['Manipur',null],['Meghalaya',null],['Mizoram',null],['Nagaland',null],['Odisha',null],['Punjab',null],['Rajasthan',null],['Tamil Nadu',null],['Telangana',null],['Tripura','1745'],['Uttar Pradesh',null],['Uttarakhand',null],['West Bengal','1746']]],
@@ -2951,7 +2951,8 @@ function uploadStartLog(conc){ /* v127 reference header at START (JS path; nativ
 let delLogText='',delProgTxt='0/0 \u2022 0%',delProgPct=0; /* v232 delete log/progress alada, upload page-e jabe na */
 function _isDelWork(){return ['Deleting','Trashing','Restoring','Loading','Loading views'].includes(workRunning)}
 function logLines(msgs){msgs=msgs.filter(m=>!/Original quality:/.test(m)); /* v221 no video details in log */if(!msgs.length)return;
- if(_isDelWork()){delLogText=(delLogText?delLogText+'\n':'')+msgs.join('\n');
+ if(_isDelWork()){msgs=msgs.filter(m=>/^(Deleting…|Delete \d+)$/.test(m));if(!msgs.length)return; /* v258 Delete log simple: shudhu Delete line, loading/token/trash explanation na */
+  delLogText=(delLogText?delLogText+'\n':'')+msgs.join('\n');
   const _ls=delLogText.split('\n');if(_ls.length>300)delLogText=_ls.slice(-300).join('\n'); /* v232 DOM halka, fast */
   if(cur==='delete'||cur==='trash'){const el=$('log');if(el){el.textContent=delLogText;el.scrollTop=el.scrollHeight}}return}
  /* v163 count fix: onno screen-e thakle/log box na thakleo count hobe (age line miss hoye 100 success-e 25/100 dekhato);
@@ -3104,14 +3105,14 @@ async function deleteItemsIndividual(items,verb,onDone){
   seenTarget.set(key,[c]);
   queue.push({c,targets,toks,ti:0,ki:0,tries:0});
  }
- let processed=0,lastLog=0,shown=0,_wakeLock=null;
+ let processed=0,lastLog=0,shown=0,_delShown=0,_wakeLock=null; /* v258 Delete 1,2,3 line count */
  try{if(navigator.wakeLock)navigator.wakeLock.request('screen').then(w=>_wakeLock=w).catch(()=>{})}catch(e){} /* v237 screen off holeo delete cholbe */
  const _tick=setInterval(()=>{if(shown<processed){shown=Math.min(processed,shown+1);if(onDone)onDone(shown)}},40); /* v237 count 1,2,3,4 kore uthbe, ekbare jump na */
  const isPicPost=c=>/profile_post|cover_post|profile_picture|cover_photo/.test((c&&c.type)||'')||/profile_picture|cover_photo/.test((c&&c.kind)||''); /* v241 */
  const finish=(e,state)=>{
   for(const c of seenTarget.get(e.targets[0])||[e.c]){
-   if(state==='ok')ok.add(c.id);else if(state==='trashed'){ok.add(c.id);trashed.add(c.id)}else if(state==='skip')skipped.add(c.id);else failedSet.add(c.id);
-   processed++;}
+   if(state==='ok'){ok.add(c.id);_delShown++;log('Delete '+_delShown)}else if(state==='trashed'){ok.add(c.id);trashed.add(c.id);_delShown++;log('Delete '+_delShown)}else if(state==='skip')skipped.add(c.id);else failedSet.add(c.id);
+   processed++;} /* v258 prottek delete-e ekta kore Delete line, onno lekha na */
   if(processed-lastLog>=200&&processed<items.length){lastLog=processed;
    log('🗑 '+processed+'/'+items.length+' • Deleted '+(ok.size-trashed.size)+(trashed.size?' • Trash/Hide '+trashed.size:'')+(skipped.size?' • Skipped '+skipped.size:'')+(failedSet.size?' • Failed '+failedSet.size:''))}};
  let parallel=2,rlStreak=0,batchSize=20,paceMs=350,okStreak=0,lastDispatch=0;
@@ -3823,7 +3824,7 @@ function renderDelete(m){
  <button class="grey" onclick="scheduleContent()">🕐 SCHEDULE</button>
  ${workRunning?'<button class="red" id="stopbtn" onclick="stopWork()">■ STOP</button>':''}</div>
  <div class="cmprog"><div class="prow"><span>PROGRESS</span><span id="pct">${esc(delProgTxt)}</span></div><div class="progress"><i id="bar" style="width:${delProgPct}%"></i></div></div>
- <div class="cmlogbox"><b>ACTIVITY LOG</b><div class="log" id="log">${esc(delLogText||'Content Management ready.')}</div></div></div></div>`;
+ <div class="cmlogbox"><b>ACTIVITY LOG</b><div class="log" id="log">${esc(delLogText||'')}</div></div></div></div>`;
  const cl=$('clist');if(cl&&contentScroll)cl.scrollTop=contentScroll;
  if(contentItems.length&&contentItems.some(c=>typeof c.views!=='number'&&!_viewsTried.has(c.id))&&!workRunning&&!_viewsFetching)setTimeout(()=>ensureContentViews(false),300);
 }
@@ -3923,7 +3924,7 @@ async function loadContent(){
  if(_cache&&_cache.key===_contentKey&&Array.isArray(_cache.items))for(const c of _cache.items)if(typeof c.views==='number')_cachedViews[c.id]=c.views;
  contentItems=[];contentScroll=0; /* v236: LOAD chaplei 0 theke suru, stale 790 na */
  render();
- const _req0=API_REQ;workBegin('Loading');delLogText='Loading…';if(cur==='delete'||cur==='trash'){if($('log'))$('log').textContent=delLogText} /* v232 */progSession={verb:'Loading',total:0,start:Date.now()};
+ const _req0=API_REQ;workBegin('Loading');delLogText='';if(cur==='delete'||cur==='trash'){if($('log'))$('log').textContent=delLogText} /* v232 */progSession={verb:'Loading',total:0,start:Date.now()};
  bgStart('Loading…','0 loaded',-1);
  const seen=new Set();let loaded=0;const fresh=[];let _lastPaint=0;
  const _shownIds=new Set(contentItems.slice(0,contentLimit).map(c=>c.id)); /* v151 append-only */
@@ -4019,7 +4020,7 @@ async function loadContent(){
  if(!stopped&&contentItems.length){if(fresh.length)_viewsTried.clear();try{await fetchContentViews(contentItems)}catch(e){}stopped=workStop} /* v149 cache-only list-eo views */
  else contentItems.forEach(c=>{if(c.views===undefined)c.views=null});
  if(!stopped)saveContentCache();save();
- keepClistScroll();delLogText=(delLogText?delLogText+'\n':'')+'Total: '+contentItems.length+(stopped?' (stopped)':'')+'\nAPI requests: '+(API_REQ-_req0);render(); /* v232 */
+ keepClistScroll();delLogText='';render(); /* v258 load-e log-e kichu na */
  workEnd();progSession=null;
  delProgTxt='Loaded '+contentItems.length;delProgPct=100;if((cur==='delete'||cur==='trash')&&$('pct'))$('pct').textContent=delProgTxt; /* v232 */
  bgDone(stopped?'Loading stopped':'Loading finished',contentItems.length+' items loaded');
@@ -4031,7 +4032,7 @@ async function deleteContent(skipConfirm){
  if(!sel.length)return alert('Select content first');
  if(!skipConfirm&&!await deleteConfirm(sel.length+' item(s) DELETE korben? Ferot ana jabe na!'))return;
  const _req0=API_REQ;workBegin('Deleting');progBegin('Deleting',sel.length,true);
- log('⚡ Deleting ALL '+sel.length+' selected…');
+ log('Deleting…'); /* v258 click korlei log-e deleting, tarpor Delete 1,2,3... */
  const {ok:okIds,native:_natDel,skipped:_skipDel,trashed:_trashDel}=sel.length?await deleteItemsIndividual(sel,'Deleting',done=>setProgress(done,sel.length,'Deleting')):{ok:new Set(),native:false,skipped:new Set(),trashed:new Set()}; /* v241 */
  S.stats.deleted=(S.stats.deleted||0)+okIds.size;
  const stopped=workStop;
@@ -4672,16 +4673,15 @@ function edRect(){const el=document.getElementById('edvidwrap');if(!el)return nu
  return {x,y,w:Math.max(1,x2-x),h:Math.max(1,y2-y),top:r.top,bottom:r.bottom,left:r.left,right:r.right}}
 let _edTrackRaf=0,_edLastRect='';
 function edTrackStop(){if(_edTrackRaf)cancelAnimationFrame(_edTrackRaf);_edTrackRaf=0;_edLastRect=''}
-function edTrack(){ /* v257: scroll/resize/partly-off hole overlay sathe sathe bondho, follow kore double/moving video na; poster tokhon box-e fire ashe */
+function edTrack(){ /* v258: overlay preview box follow kore (poster/play hidden, tai double na); v257-te jekono rect change/scroll-e hide howay tap-er porpori play bondho hoye jeto */
  if(!inlineOn||edIsBlob()){edTrackStop();return}
  const r=edRect();if(!r){hideInline();return}
+ const hgt=Math.max(1,r.bottom-r.top);
+ if(r.bottom<edHeaderBottom()+hgt*0.25||r.top>innerHeight-hgt*0.25){hideInline();return} /* beshirbhag offscreen holei bondho */
  const k=r.x+','+r.y+','+r.w+','+r.h;
- if(Date.now()<_edScrollGuardUntil){ /* programmatic scrollIntoView settle: exact box-e rakho */
-  if(k!==_edLastRect){_edLastRect=k;try{Android.moveInlinePlayer(r.x,r.y,r.w,r.h)}catch(e){}}
-  _edTrackRaf=requestAnimationFrame(edTrack);return}
- if(r.top<edHeaderBottom()-1||r.bottom>innerHeight||k!==_edLastRect){hideInline();return}
+ if(k!==_edLastRect){_edLastRect=k;try{Android.moveInlinePlayer(r.x,r.y,r.w,r.h)}catch(e){}}
  _edTrackRaf=requestAnimationFrame(edTrack)}
-document.addEventListener('scroll',e=>{if(!inlineOn||edIsBlob()||Date.now()<_edScrollGuardUntil)return;const t=e.target;if(t&&t.classList&&t.classList.contains('segrow'))return;hideInline()},true); /* v257 scroll shuru holei overlay off, double image-er sujog nai */
+/* v258: scroll listener diye hide na — tap/scrollIntoView-r scroll-ei play more jeto; tracker-i box follow kore */
 function togglePlay(){
  if(inlineOn&&!edIsBlob()&&window.Android&&Android.toggleInlinePlayer){try{Android.toggleInlinePlayer();return}catch(e){}}
  const v=edVideoEl();
@@ -4697,8 +4697,11 @@ function playNative(st,en){
    try{Android.playEditorInline(Math.floor(st||0),en?Math.ceil(en):-1,r.x,r.y,r.w,r.h);
    inlineOn=true;segPlayEnd=null;edNativeClass(true);onInlineState(true);_edLastRect=r.x+','+r.y+','+r.w+','+r.h;edTrackStop();_edTrackRaf=requestAnimationFrame(edTrack);return true}catch(e){return false}};
   const r0=edRect(),el0=document.getElementById('edvidwrap');
-  if(r0&&el0&&(r0.top<edHeaderBottom()+4||r0.bottom>innerHeight-4)){_edScrollGuardUntil=Date.now()+700;el0.scrollIntoView({block:'center'});
-   requestAnimationFrame(()=>requestAnimationFrame(()=>{startNative()}));return}
+  if(r0&&el0&&(r0.top<edHeaderBottom()+4||r0.bottom>innerHeight-4)){_edScrollGuardUntil=Date.now()+1600;el0.scrollIntoView({block:'center'});
+   let _stable=0,_lastTop=null;const _wait=()=>{const rr=edRect();if(!rr){startNative();return}
+    if(_lastTop!==null&&Math.abs(rr.top-_lastTop)<1)_stable++;else _stable=0;_lastTop=rr.top;
+    if(_stable>=3||Date.now()>_edScrollGuardUntil)startNative();else requestAnimationFrame(_wait)};
+   requestAnimationFrame(_wait);return} /* v258 scroll settle howar pore play, majhpothe hide na */
   if(startNative())return}
  const v=edVideoEl();if(!v){alert('Play failed');return} /* blob / browser fallback: in-page */
  segPlayEnd=(en&&en>0)?en:null;inlineOn=true;
@@ -4706,9 +4709,7 @@ function playNative(st,en){
  const start=()=>{try{v.currentTime=Math.max(0,st||0)}catch(e){} const pr=v.play();if(pr&&pr.catch)pr.catch(()=>{inlineOn=false;onInlineState(false)})};
  if(v.readyState>=1)start();else{v.addEventListener('loadedmetadata',start,{once:true});try{v.load()}catch(e){} setTimeout(()=>{if(inlineOn&&v.paused&&v.readyState>=1)start()},600)}}
 function inlineReposition(){if(!inlineOn||edIsBlob())return;const r=edRect();if(!r){hideInline();return}
- const k=r.x+','+r.y+','+r.w+','+r.h;
- if(Date.now()<_edScrollGuardUntil){_edLastRect=k;try{Android.moveInlinePlayer(r.x,r.y,r.w,r.h)}catch(e){}return}
- if(r.top<edHeaderBottom()-1||r.bottom>innerHeight||k!==_edLastRect){hideInline();return}} /* v257 re-render-e box sorle overlay off, double na */
+ const k=r.x+','+r.y+','+r.w+','+r.h;_edLastRect=k;try{Android.moveInlinePlayer(r.x,r.y,r.w,r.h)}catch(e){}} /* v258 re-render-e overlay notun box-e boshe, play bondho na, poster hidden bole double na */
 function segAll(on){edPush();segSel=on?new Set(segments.map((s,i)=>i)):new Set();document.querySelectorAll('.seg').forEach((el,i)=>segPaint(i,el));segCount()}
 function splitModeChange(el){splitMode=el.value;render()} /* v134: Parts=Sec/Min grey, Duration=Seconds/Minutes */
 function splitUnitChange(el){splitUnit=el.value} /* v134 */
