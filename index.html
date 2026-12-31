@@ -1890,7 +1890,7 @@ function progBegin(verb,total,noBg){progSession={verb,total,start:Date.now(),noB
 function progEta(done,total){if(!progSession||done<=0||done>=total)return '';
  const el=(Date.now()-progSession.start)/1000;if(el<1.5)return '';
  return fmtEta(el/done*(total-done))}
-const APP_VERSION_CODE=238,APP_VERSION_NAME='1.0.238'; // single source of truth; build.sh reads this
+const APP_VERSION_CODE=239,APP_VERSION_NAME='1.0.239'; // single source of truth; build.sh reads this
 const GEO=[
 ['BD','Bangladesh',[['Barisal','4371'],['Chittagong','4372'],['Dhaka','4373'],['Khulna','4374'],['Rajshahi','4375'],['Rangpur','4376'],['Sylhet','4377'],['Mymensingh',null]]],
 ['IN','India',[['Assam','1725'],['Bihar','1752'],['Chandigarh','1726'],['Chhattisgarh','1755'],['Delhi (NCT)','1728'],['Goa','1751'],['Gujarat','1729'],['Haryana',null],['Himachal Pradesh',null],['Jharkhand',null],['Karnataka',null],['Kerala',null],['Madhya Pradesh',null],['Maharashtra','1735'],['Manipur',null],['Meghalaya',null],['Mizoram',null],['Nagaland',null],['Odisha',null],['Punjab',null],['Rajasthan',null],['Tamil Nadu',null],['Telangana',null],['Tripura','1745'],['Uttar Pradesh',null],['Uttarakhand',null],['West Bengal','1746']]],
@@ -2360,8 +2360,7 @@ async function fetchTrashSources(sel){
 async function deleteOneItem(c,verb){
  /* v210: profile/cover - Graph API usually cannot remove these;
     try picture/cover edge + photo node, log honest result */
- if(isProtectedPic(c))throw new Error('Protected: profile/cover pic delete hobe na'); /* v238 pic profile-ei thakbe */
- let _e=null;for(const _t of [...new Set((c.postOnly?[c.postId]:[c.postId,c.id,c.videoId]).filter(Boolean))]) /* v238 profile/cover POST delete, photo object na */{try{const _r=await fbWithTokenFallback(c,tok=>fb(_t,tok,{method:'DELETE'}),verb,'Delete');if(_r&&_r.success===false)throw new Error('Facebook did not delete');return}catch(e){_e=e;if(workStop)throw e}}throw _e;
+ let _e=null;for(const _t of deleteTargets(c)) /* v239 post ID age, tarpor photo ID; profile/cover-o try hobe, Facebook na dile skip */{try{const _r=await fbWithTokenFallback(c,tok=>fb(_t,tok,{method:'DELETE'}),verb,'Delete');if(_r&&_r.success===false)throw new Error('Facebook did not delete');return}catch(e){_e=e;if(workStop)throw e}}throw _e;
 }
 function deleteConfirm(msg){return new Promise(res=>{const d=document.createElement('div');d.style.cssText='position:fixed;inset:0;background:#000a;z-index:999;display:flex;align-items:center;justify-content:center;padding:20px';d.innerHTML='<div style="background:#fff;border-radius:18px;padding:20px;max-width:420px;width:100%"><p style="font-weight:700;line-height:1.5">'+esc(msg)+'</p><div style="display:flex;gap:10px"><button id="dcYes" style="flex:1;background:#dc2626;color:#fff;border:0;border-radius:12px;padding:14px;font-weight:900">DELETE</button><button id="dcNo" style="flex:1;background:#e5e7eb;border:0;border-radius:12px;padding:14px;font-weight:900">CANCEL</button></div></div>';document.body.appendChild(d);d.querySelector('#dcYes').onclick=()=>{d.remove();res(true)};d.querySelector('#dcNo').onclick=()=>{d.remove();res(false)}})}
 async function deleteBusyGuard(){if(!workRunning)return true;if(workRunning==='Deleting'||workRunning==='Trashing'){log('⏳ '+workRunning+' already running…');return false}log('⏹ Stopping '+workRunning+' first, then delete…');workStop=true;try{Android.stopNativeDelete()}catch(e){}for(let i=0;i<40&&workRunning;i++)await new Promise(r=>setTimeout(r,250));if(workRunning){workRunning=null;_viewsFetching=false}workStop=false;return true}
@@ -2369,9 +2368,8 @@ async function allDeleteContent(){
  if(!await deleteBusyGuard())return;
  if(!contentItems.length){await loadContent()}
  if(!contentItems.length)return alert('No content loaded');
- const _protN=contentItems.filter(isProtectedPic).length;
- contentItems.forEach(c=>{if(!isProtectedPic(c))contentSel.add(c.id);else contentSel.delete(c.id)});render();
- if(!await deleteConfirm('ALL DELETE: '+(contentItems.length-_protN)+' item(s) - sob post/video/photo delete hobe. Profile pic ar cover pic thakbe'+(_protN?' ('+_protN+' protected skip)':'')+'. Continue?'))return; /* v238 */
+ contentItems.forEach(c=>contentSel.add(c.id));render(); /* v239 profile/cover shoho sob select */
+ if(!await deleteConfirm('ALL DELETE: '+contentItems.length+' item(s) - profile pic, cover pic shoho Page-er sob post delete hobe. Facebook jeta delete korte dibe na seta skip hobe. Continue?'))return; /* v239 */
  await deleteContent(true);
 }
 async function deleteItemsIndividual(items,verb,onDone){
@@ -2383,7 +2381,7 @@ async function deleteItemsIndividual(items,verb,onDone){
  const seenTarget=new Map(); // target -> [items] dedupe
  const queue=[];
  for(const c of items){
-  const targets=[...new Set((c.postOnly?[c.postId]:[c.postId,c.id,c.videoId]).filter(Boolean))]; /* v238 */
+  const targets=deleteTargets(c); /* v239 sob item, profile/cover shoho */
   const toks=tokenCandidates(c);
   const key=targets[0];
   if(seenTarget.has(key)){seenTarget.get(key).push(c);continue}
@@ -3033,9 +3031,11 @@ async function startUpload(scheduleBtn){
 function stopUpload(){stopFlag=true;uploadPaused=false;const _ub=$('upstopbtn');if(_ub){_ub.disabled=true;_ub.textContent='■ STOPPING…'} /* v136 */if(nativeUpload){try{Android.stopNativeUpload()}catch(e){}}activeXhrs.forEach(x=>{try{x.abort()}catch(e){}})}
 let contentItems=[],contentSel=new Set(),contentFilter='',contentLimit=Infinity,trashLimit=Infinity,contentSortViews=''; /* v148 ''=date 'low'|'high' */
 function fmtViews(c){return c.views===undefined?'👁 … views':c.views===null?'— views':'👁 '+Number(c.views).toLocaleString('en-US')+' views'} /* v147 */
-function isProtectedPic(c){return !!(c&&(c.protectedPic||c.kind==='profile_picture'||c.kind==='cover_photo'))} /* v238 profile/cover pic thakbe, delete hobe na */
-function contentItemHtml(c){const _prot=isProtectedPic(c);return `<label class="pageitem"><input type="checkbox" class="chk" ${_prot?'disabled':''} ${contentSel.has(c.id)?'checked':''} onchange="this.checked?contentSel.add('${c.id}'):contentSel.delete('${c.id}');updCounts()">
- <div style="flex:1;min-width:0"><b>${esc(c.title||c.message||c.id)}${_prot?' 🔒 Protected':''}</b>
+function deleteTargets(c){ /* v239: post ID -> photo/video ID; synthetic profile/cover-e picture/cover edge, Page ID kokhono na */
+ if(c&&c.deleteTargets&&c.deleteTargets.length)return [...new Set(c.deleteTargets.filter(Boolean))];
+ return [...new Set([c&&c.postId,c&&c.id,c&&c.videoId].filter(x=>x&&!/_(profile_picture|cover_photo)$/.test(x)))]}
+function contentItemHtml(c){return `<label class="pageitem"><input type="checkbox" class="chk" ${contentSel.has(c.id)?'checked':''} onchange="this.checked?contentSel.add('${c.id}'):contentSel.delete('${c.id}');updCounts()">
+ <div style="flex:1;min-width:0"><b>${esc(c.title||c.message||c.id)}</b>
  <div class="muted" style="display:flex;justify-content:space-between;gap:6px"><span style="flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap">${esc(c.type||'video_inline')} • ${esc(fmtTime(c.created_time))} • ${esc(c.pageName)}</span><span data-vfor="${esc(c.id)}" style="font-weight:800;color:#2563eb;white-space:nowrap;flex:none;font-size:11px;min-width:92px;text-align:right">${fmtViews(c)}</span></div></div></label>`} /* v151 in-place views update, no list rebuild */
 function paintViewsInPlace(){ /* v151: views number boshe jaygay, list rebuild/jump na */
  const byId={};for(const c of contentItems)byId[c.id]=c;
@@ -3082,7 +3082,7 @@ function renderDelete(m){
  if(contentItems.length&&contentItems.some(c=>typeof c.views!=='number'&&!_viewsTried.has(c.id))&&!workRunning&&!_viewsFetching)setTimeout(()=>ensureContentViews(false),300); /* v149 cache list-eo views fetch */
 }
 function itemsToggleAll(on){const items=cur==='trash'?contentItems:contentItems.filter(c=>!contentFilter||(c.title||'').toLowerCase().includes(contentFilter)||c.pageName.toLowerCase().includes(contentFilter));
- items.forEach(c=>{if(isProtectedPic(c)){contentSel.delete(c.id);return}on?contentSel.add(c.id):contentSel.delete(c.id)});render()} /* v238 protected select hobe na */
+ items.forEach(c=>{on?contentSel.add(c.id):contentSel.delete(c.id)});render()} /* v239 Select All = sob, profile/cover shoho */
 let _contentKey='';
 function saveContentCache(){try{if(!_contentKey)return;store.set('contentCache',{key:_contentKey,at:Date.now(),
  items:contentItems.slice(0,5000) /* v150 cache all views */.map(c=>({id:c.id,postId:c.postId||c.id,title:c.title||'',created_time:c.created_time||'',type:c.type||'video_inline',pageId:c.pageId,pageName:c.pageName,videoId:c.videoId||'',views:(typeof c.views==='number'?c.views:null)}))})}catch(e){}}
@@ -3234,7 +3234,7 @@ async function loadContent(){
     const att=((v.attachments||{}).data||[])[0]||{};
     const _st=((v.status_type||'')+' '+(att.type||'')).toLowerCase();
     const _picPost=/profile/.test(_st)?'profile_post':/cover/.test(_st)?'cover_post':''; /* v238 page-e show kora profile/cover POST */
-    fresh.push({id:v.id,postId:v.id,videoId:((att.target||{}).id||''),postOnly:!!_picPost,
+    fresh.push({id:v.id,postId:v.id,videoId:((att.target||{}).id||''),
      title:att.title||(v.message||'').split('\n')[0].slice(0,120),
      message:v.message||'',description:'',created_time:v.created_time,
      type:(_picPost||att.media_type||'post'),pageId:p.id,pageName:p.name,
@@ -3247,7 +3247,7 @@ async function loadContent(){
     const k=p.id+'_photo_'+v.id;if(seen.has(k))return;seen.add(k);
     if(fresh.some(c=>c.videoId===v.id))return;
     const _alb=((v.album||{}).type||'').toLowerCase();
-    fresh.push({id:v.id,postId:v.id,videoId:'',kind:'photo',protectedPic:(_alb==='profile'||_alb==='cover'), /* v238 standalone profile/cover photo object protected; feed post thakle upore dedupe hoye post hisebe delete hobe */
+    fresh.push({id:v.id,postId:v.id,videoId:'',kind:'photo',/* v239 standalone profile/cover photo-o delete try hobe */
      title:v.name||('Photo'+(((v.album||{}).type)?' ('+v.album.type+')':'')),
      message:'',description:'',created_time:v.created_time,type:'photo',
      pageId:p.id,pageName:p.name,pageToken:p.token,userToken:userTokenFor(p),source:'',picture:v.picture||''});
@@ -3255,11 +3255,11 @@ async function loadContent(){
   try{const cands2=tokenCandidates(p);
    const info=await fb(p.id+'?fields=picture{url},cover{source,id}',cands2[0].token);
    if(info.picture&&info.picture.data&&info.picture.data.url&&!info.picture.data.is_silhouette)
-    fresh.push({id:p.id+'_profile_picture',postId:p.id,kind:'profile_picture',protectedPic:true,videoId:'',
+    fresh.push({id:p.id+'_profile_picture',postId:'',deleteTargets:[p.id+'/picture'],kind:'profile_picture',videoId:'', /* v239 profile pic edge delete try, Page ID na */
      title:'Profile Picture',message:'',description:'',created_time:'',type:'profile_picture',
      pageId:p.id,pageName:p.name,pageToken:p.token,userToken:userTokenFor(p),source:'',picture:info.picture.data.url});
    if(info.cover&&info.cover.source)
-    fresh.push({id:p.id+'_cover_photo',postId:(info.cover.id||p.id),kind:'cover_photo',protectedPic:true,videoId:'',
+    fresh.push({id:p.id+'_cover_photo',postId:'',deleteTargets:[info.cover.id,p.id+'/cover'].filter(Boolean),kind:'cover_photo',videoId:'', /* v239 cover photo ID age, tarpor cover edge */
      title:'Cover Photo',message:'',description:'',created_time:'',type:'cover_photo',
      pageId:p.id,pageName:p.name,pageToken:p.token,userToken:userTokenFor(p),source:'',picture:info.cover.source});
   }catch(e){}
@@ -3281,18 +3281,16 @@ async function loadContent(){
 async function retryOnce(fn){try{return await fn()}catch(e){await new Promise(r=>setTimeout(r,600));return fn()}}
 async function deleteContent(skipConfirm){
  if(!await deleteBusyGuard())return;
- const _protSel=contentItems.filter(c=>contentSel.has(c.id)&&isProtectedPic(c));
- const sel=contentItems.filter(c=>contentSel.has(c.id)&&!isProtectedPic(c)); /* v238 */
- if(_protSel.length)log('🔒 Protected skip '+_protSel.length+': profile/cover pic thakbe, delete hobe na');
+ const sel=contentItems.filter(c=>contentSel.has(c.id)); /* v239 profile/cover shoho sob selected delete try hobe */
  if(!sel.length)return alert('Select content first');
  if(!skipConfirm&&!await deleteConfirm(sel.length+' item(s) DELETE korben? Ferot ana jabe na!'))return;
  const _req0=API_REQ;workBegin('Deleting');progBegin('Deleting',sel.length,true);
  log('⚡ Deleting ALL '+sel.length+' selected…');
- const {ok:okIds,native:_natDel,skipped:_skipDel}=sel.length?await deleteItemsIndividual(sel,'Deleting',done=>setProgress(done,sel.length,'Deleting')):{ok:new Set(),native:false,skipped:new Set()}; /* v238 protected agei bad */
+ const {ok:okIds,native:_natDel,skipped:_skipDel}=sel.length?await deleteItemsIndividual(sel,'Deleting',done=>setProgress(done,sel.length,'Deleting')):{ok:new Set(),native:false,skipped:new Set()}; /* v239 */
  S.stats.deleted=(S.stats.deleted||0)+okIds.size;
  const stopped=workStop;
  if(stopped)log('⏹ Stopped — Deleted '+okIds.size+' / '+sel.length+' • '+(sel.length-okIds.size)+' remaining (still selected)');
- else log('✅ Deleted '+okIds.size+' / '+sel.length+((_skipDel&&_skipDel.size)?' • ⏭ Skipped '+_skipDel.size+' (app diye banano na, Facebook API delete korte pare na — Facebook app theke delete korte hobe)':'')+((sel.length-okIds.size-((_skipDel&&_skipDel.size)||0))>0?' • ❌ Failed '+(sel.length-okIds.size-((_skipDel&&_skipDel.size)||0)):''));
+ else log('✅ Deleted '+okIds.size+' / '+sel.length+((_skipDel&&_skipDel.size)?' • ⏭ Skipped '+_skipDel.size+' (Facebook delete korte dilo na, skip hoise)':'')+((sel.length-okIds.size-((_skipDel&&_skipDel.size)||0))>0?' • ❌ Failed '+(sel.length-okIds.size-((_skipDel&&_skipDel.size)||0)):''));
  log('API requests: '+(API_REQ-_req0)+' for '+sel.length+' delete(s)');
  contentItems=contentItems.filter(c=>!okIds.has(c.id));
  okIds.forEach(id=>contentSel.delete(id));
@@ -3306,7 +3304,7 @@ let trashSel=new Set(),trashScroll=0;
 function trashProgress(done,total,verb){setProgress(done,total,verb||'Working')}
 async function trashContent(){
  if(workRunning)return;
- const sel=contentItems.filter(c=>contentSel.has(c.id)&&!isProtectedPic(c)); /* v238 profile/cover pic trash/delete na */
+ const sel=contentItems.filter(c=>contentSel.has(c.id)); /* v239 profile/cover shoho */
  if(!sel.length)return alert('Select content first');
  if(!confirm(String(sel.length)))return;
  const _req0=API_REQ;workBegin('Trashing');progBegin('Trashing',sel.length,true);
