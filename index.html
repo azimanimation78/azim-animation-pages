@@ -1890,7 +1890,7 @@ function progBegin(verb,total,noBg){progSession={verb,total,start:Date.now(),noB
 function progEta(done,total){if(!progSession||done<=0||done>=total)return '';
  const el=(Date.now()-progSession.start)/1000;if(el<1.5)return '';
  return fmtEta(el/done*(total-done))}
-const APP_VERSION_CODE=235,APP_VERSION_NAME='1.0.235'; // single source of truth; build.sh reads this
+const APP_VERSION_CODE=236,APP_VERSION_NAME='1.0.236'; // single source of truth; build.sh reads this
 const GEO=[
 ['BD','Bangladesh',[['Barisal','4371'],['Chittagong','4372'],['Dhaka','4373'],['Khulna','4374'],['Rajshahi','4375'],['Rangpur','4376'],['Sylhet','4377'],['Mymensingh',null]]],
 ['IN','India',[['Assam','1725'],['Bihar','1752'],['Chandigarh','1726'],['Chhattisgarh','1755'],['Delhi (NCT)','1728'],['Goa','1751'],['Gujarat','1729'],['Haryana',null],['Himachal Pradesh',null],['Jharkhand',null],['Karnataka',null],['Kerala',null],['Madhya Pradesh',null],['Maharashtra','1735'],['Manipur',null],['Meghalaya',null],['Mizoram',null],['Nagaland',null],['Odisha',null],['Punjab',null],['Rajasthan',null],['Tamil Nadu',null],['Telangana',null],['Tripura','1745'],['Uttar Pradesh',null],['Uttarakhand',null],['West Bengal','1746']]],
@@ -2118,9 +2118,9 @@ async function fetchAllPages(token){ /* v235: limit ashle chupchap wait+retry, e
 /* v63 page sync: fresh /me/accounts (no cache), merge new Pages, prune removed,
    preserve selection, count shown. Root causes fixed: 1h cache, lastSync set
    before fetch (failed sync blocked retry), no sync on token select, HTTP cache. */
-function mergeFreshPages(i,t,all){
+function mergeFreshPages(i,t,all){ /* v236: full successful sync-e removed Page auto gayeb */
  const before=visiblePages();const allSel=before.length>0&&before.every(p=>S.selPages.includes(p.id));
- const freshIds=new Set(all.map(p=>p.id));const newNames=[];
+ const freshIds=new Set(all.map(p=>p.id));const newNames=[];const removedNames=[];
  for(const p of all){const ex=S.pages.find(x=>x.id===p.id);
   const idxs=ex?[...new Set([...pageTokenIdxs(ex),i])]:[i];
   const _keepFresh=ex&&ex.tokenIdx!=null&&ex.tokenIdx>i&&ex.userToken;const obj={id:p.id,name:p.name,token:_keepFresh?ex.token:p.access_token,userToken:_keepFresh?ex.userToken:t.token,tokenIdx:_keepFresh?ex.tokenIdx:i,tokenIdxs:idxs,picture:(ex&&ex.picture)||'',followers:p.followers_count??(ex&&ex.followers)??'?'};
@@ -2128,14 +2128,19 @@ function mergeFreshPages(i,t,all){
  /* prune: Page এই token থেকে সরে গেলে cache থেকেও যাবে (অন্য token-এ থাকলে থাকবে) */
  S.pages=S.pages.filter(p=>{const a=pageTokenIdxs(p);
   if(a.includes(i)&&!freshIds.has(p.id)){p.tokenIdxs=a.filter(x=>x!==i);p.tokenIdx=p.tokenIdxs[0];
+   if(!p.tokenIdxs.length)removedNames.push(p.name);
    return p.tokenIdxs.length>0}return true});
  const ids=new Set(S.pages.map(p=>p.id));
- S.selPages=S.selPages.filter(id=>ids.has(id)); /* selection preserve */
+ S.selPages=S.selPages.filter(id=>ids.has(id)); /* selection preserve, removed Page selector thekeo gayeb */
+ (S.pagePresets||[]).forEach(pr=>{pr.pageIds=(pr.pageIds||[]).filter(id=>ids.has(id))}); /* v236 preset-eo na */
+ if(removedNames.length&&typeof contentItems!=='undefined'&&contentItems.length){ /* v236 removed Page-er content list thekeo gayeb */
+  const _gone=new Set(contentItems.filter(c=>!ids.has(c.pageId)).map(c=>c.id));
+  if(_gone.size){contentItems=contentItems.filter(c=>!_gone.has(c.id));_gone.forEach(id=>contentSel.delete(id))}}
  if(allSel)S.selPages=[...new Set([...S.selPages,...visiblePages().map(p=>p.id)])]; /* v82: empty selection stays empty */
- return newNames;
+ return {newNames,removedNames};
 }
-function syncDoneMsg(newNames){
- _syncMsg='✅ '+visiblePages().length+' Pages'+(newNames.length?' • New '+newNames.length+': '+newNames.slice(0,3).join(', ')+(newNames.length>3?'…':''):'');
+function syncDoneMsg(newNames,removedNames){ /* v236 removed count log/toast */
+ _syncMsg='✅ '+visiblePages().length+' Pages'+(newNames.length?' • New '+newNames.length+': '+newNames.slice(0,3).join(', ')+(newNames.length>3?'…':''):'')+((removedNames&&removedNames.length)?' • Removed '+removedNames.length+': '+removedNames.slice(0,3).join(', ')+(removedNames.length>3?'…':''):'');
  return _syncMsg;
 }
 let _renderDeferT=null;
@@ -2152,10 +2157,10 @@ function renderKeepDropdown(){if(typeof cur!=='undefined'&&cur==='editor')return
 async function loadPages(i,opts={}){
  const t=S.tokens[i];if(!t)return;
  try{
-  const all=await fetchAllPages(t.token); /* always fresh, cache bypass */
-  const newNames=mergeFreshPages(i,t,all);
+  const all=await fetchAllPages(t.token); /* always fresh, cache bypass; full success holei prune */
+  const _mg=mergeFreshPages(i,t,all);
   S.lastSync=Date.now();saveNow();renderKeepDropdown();
-  if(opts.toast)toast(syncDoneMsg(newNames)),renderKeepDropdown();
+  if(opts.toast||_mg.removedNames.length)toast(syncDoneMsg(_mg.newNames,_mg.removedNames)),renderKeepDropdown();
  }catch(e){if(isRateLimit(e)){_syncMsg='⏳ Pages sync wait kortese… cached Pages dekhaitese';_syncRetryAt=Date.now()+900000;setTimeout(()=>syncPages(false),900000)}else if(opts.toast)toast('❌ Page load failed: '+e.message);else alert('Could not load Pages: '+e.message)}
 }
 let _syncing=false,_syncQueued=false,_syncQueuedManual=false,_lastSyncStart=0,_syncRetryAt=0; /* v235 */
@@ -2166,15 +2171,15 @@ async function syncPages(manual,force){
  const now=Date.now();
  if(_syncing){_syncQueued=true;if(manual)_syncQueuedManual=true;return} /* sync চলার মধ্যে আবার চাইলে শেষে আবার চলবে */
  if(now<_syncRetryAt){if(manual)toast('⏳ Pages sync wait kortese… cached Pages dekhaitese');return} /* v235 limit cooldown */
- if(!manual&&S.pages.length&&now-(S.lastSync||0)<1800000)return; /* v235 TTL 30min: cached Pages-i dekhabe, bar bar sync na (manual refresh-e hobe) */
+ if(!manual&&S.pages.length&&now-(S.lastSync||0)<1800000&&!(force&&now-(S.lastSync||0)>300000))return; /* v236: screen-e dhukle/5min check-e last sync 5min purano hole sync+prune, na hole 30min TTL (limit bachate) */
  _syncing=true;_lastSyncStart=now;
  if(manual)toast('↻ Refreshing Pages…');
  const beforeSig=_pagesSig();
  const idxs=[...S.selTokens]; /* v64: selected token-গুলারই Page, সাথে সাথে */
- const newNames=[];let ok=0,err=null;
+ const newNames=[],removedNames=[];let ok=0,err=null;
  for(const i of idxs){
   const t=S.tokens[i];if(!t)continue;
-  try{const all=await fetchAllPages(t.token);newNames.push(...mergeFreshPages(i,t,all));ok++}
+  try{const all=await fetchAllPages(t.token);const _mg=mergeFreshPages(i,t,all);newNames.push(..._mg.newNames);removedNames.push(..._mg.removedNames);ok++} /* v236 prune sudhu full successful pagination-e; limit/error-e cache thake */
   catch(e){err=e}
  }
  _syncing=false;
@@ -2183,13 +2188,13 @@ async function syncPages(manual,force){
  if(changed||manual)saveNow();else store.set('lastSync',S.lastSync);
  if(changed||manual)renderKeepDropdown(); /* v64: কিছু না বদলালে screen re-render না — typing/scroll নষ্ট হবে না */
  if(err&&isRateLimit(err)){_syncMsg='⏳ Pages sync wait kortese… cached Pages dekhaitese';_syncRetryAt=Date.now()+900000;setTimeout(()=>syncPages(false),900000);if(manual)toast(_syncMsg);renderKeepDropdown()} /* v235 limit error toast na */
- else if(manual){if(err&&!ok)toast('❌ Page sync failed: '+err.message);else toast(syncDoneMsg(newNames));renderKeepDropdown()}
- else if(newNames.length){toast(syncDoneMsg(newNames));renderKeepDropdown()} /* v64: নতুন Page এলেই count toast */
+ else if(manual){if(err&&!ok)toast('❌ Page sync failed: '+err.message);else toast(syncDoneMsg(newNames,removedNames));renderKeepDropdown()}
+ else if(newNames.length||removedNames.length){toast(syncDoneMsg(newNames,removedNames));renderKeepDropdown()} /* v236: notun/removed Page elei count toast */
  if(_syncQueued){const m=_syncQueuedManual;_syncQueued=false;_syncQueuedManual=false;_lastSyncStart=0;syncPages(m,true)}
 }
 /* v64: instant sync — app খোলা থাকলে প্রতি ৩০ সেকেন্ডে selected token-এর নতুন Page check.
    নতুন Page খুললে/admin নিলে সাথে সাথে (সর্বোচ্চ ৩০s) app-এ চলে আসবে, selection preserve. */
-setInterval(()=>{if(!document.hidden)syncPages(false)},300000); /* v235 5min check, 30min TTL gate */
+setInterval(()=>{if(!document.hidden)syncPages(false,true)},300000); /* v236 5min check: last sync 5min+ purano hole sync+removed prune */
 let mediaFiles=[],mediaTitles=[],mediaThumbUrls=[],previewUrl=null,mediaOpen=false,uploading=false,stopFlag=false,activeXhrs=new Set();
 let uploadPaused=false,queueJobs=[],contentScroll=0;
 function flipToggle(key,el){S.toggles[key]=!S.toggles[key];save();
@@ -3166,12 +3171,11 @@ async function loadContent(){
  contentSel=new Set();contentLimit=Infinity;trashLimit=Infinity;
  _contentKey=pages.map(p=>p.id).sort().join(',');
  const _cache=store.get('contentCache',null);
- const _cached=(_cache&&_cache.key===_contentKey&&Array.isArray(_cache.items)&&_cache.items.length)?_cache.items:null;
- if(_cached){contentItems=_cached.map(c=>{const pg=S.pages.find(x=>x.id===c.pageId)||{};
-   return {...c,videoId:c.videoId||'',message:'',description:'',pageToken:pg.token||'',userToken:firstSavedToken(),source:'',picture:''}})}
- else contentItems=[];
- render(); /* v126: cached list shows instantly, fresh load replaces it */
- const _req0=API_REQ;workBegin('Loading');delLogText=_cached?'⚡ List shown — refreshing…':'Loading…';if(cur==='delete'||cur==='trash'){if($('log'))$('log').textContent=delLogText} /* v232 */progSession={verb:'Loading',total:0,start:Date.now()};
+ const _cachedViews={}; /* v236: cache sudhu views mone rakhe, list/count age theke dekhabe na */
+ if(_cache&&_cache.key===_contentKey&&Array.isArray(_cache.items))for(const c of _cache.items)if(typeof c.views==='number')_cachedViews[c.id]=c.views;
+ contentItems=[];contentScroll=0; /* v236: LOAD chaplei 0 theke suru, stale 790 na */
+ render();
+ const _req0=API_REQ;workBegin('Loading');delLogText='Loading…';if(cur==='delete'||cur==='trash'){if($('log'))$('log').textContent=delLogText} /* v232 */progSession={verb:'Loading',total:0,start:Date.now()};
  bgStart('Loading…','0 loaded',-1);
  const seen=new Set();let loaded=0;const fresh=[];let _lastPaint=0;
  const _shownIds=new Set(contentItems.slice(0,contentLimit).map(c=>c.id)); /* v151 append-only */
@@ -3181,9 +3185,11 @@ async function loadContent(){
      na tai hothat bari/laph mare na, scroll jaygay thake */
   if(Date.now()-_lastPaint>500){
    _lastPaint=Date.now();
-   const cc=$('clistcount');if(cc)cc.textContent=String(Math.max(fresh.length,contentItems.length));
-   const cl=$('clist');
-   if(cl&&fresh.length&&!_cached){
+   const cc=$('clistcount');if(cc)cc.textContent=String(fresh.length); /* v236: jotogula load hoise totogulai, stale total na */
+   const pc=$('plistcount');if(pc)pc.textContent=String(fresh.length);
+   for(const _sid of['cselcount','pselcount']){const _se=$(_sid);if(_se){_se.dataset.total=fresh.length;_se.textContent=contentSel.size+' selected / '+fresh.length+' total'}}
+   const cl=$('clist')||$('plist');
+   if(cl&&fresh.length){
     const ph=cl.querySelector('p.muted');if(ph)ph.remove();
     let html='';for(const c of fresh){if(_shownIds.size>=contentLimit)break;
      if(_shownIds.has(c.id))continue;_shownIds.add(c.id);html+=contentItemHtml(c)}
@@ -3256,7 +3262,8 @@ async function loadContent(){
   log(p.name+': '+total+' loaded');
  }}));
  let stopped=workStop;
- if(fresh.length||!_cached)contentItems=fresh;
+ contentItems=fresh; /* v236: final count = sotti load howa item, cache-r purano total na */
+ for(const c of contentItems)if(c.views===undefined&&typeof _cachedViews[c.id]==='number')c.views=_cachedViews[c.id];
  contentItems.sort((a,b)=>(b.created_time||'').localeCompare(a.created_time||''));
  if(!stopped&&contentItems.length){if(fresh.length)_viewsTried.clear();try{await fetchContentViews(contentItems)}catch(e){}stopped=workStop} /* v149 cache-only list-eo views */
  else contentItems.forEach(c=>{if(c.views===undefined)c.views=null});
@@ -3340,7 +3347,7 @@ function renderTrash(m){
  m.innerHTML=`<h2 class="sec">♻️ VIDEO TRASH</h2><p class="sub">Select Page, load videos, TRASH them — RESTORE brings them back</p>
  <div class="card delcard trashcard"><div class="deltop">${pageDropdown()}
  <button class="primary" onclick="loadContent()">↻ LOAD CONTENT</button>
- <div class="row" style="margin-top:8px"><b>PAGE VIDEOS <span class="muted">${vids.length}</span></b>
+ <div class="row" style="margin-top:8px"><b>PAGE VIDEOS <span class="muted" id="plistcount">${vids.length}</span></b>
  <span class="selcount" id="pselcount" data-total="${vids.length}">${contentSel.size} selected / ${vids.length} total</span></div>
  <label class="pageitem"><input type="checkbox" class="chk" ${vids.length&&vids.every(c=>contentSel.has(c.id))?'checked':''} onchange="itemsToggleAll(this.checked)"><b>${contentSel.size?'Deselect All':'Select All'}</b></label></div>
  <div id="plist" onscroll="pageScroll=this.scrollTop">${vids.slice(0,contentLimit).map(c=>`<label class="pageitem"><input type="checkbox" class="chk" ${contentSel.has(c.id)?'checked':''} onchange="this.checked?contentSel.add('${c.id}'):contentSel.delete('${c.id}');updCounts()">
