@@ -1890,7 +1890,7 @@ function progBegin(verb,total,noBg){progSession={verb,total,start:Date.now(),noB
 function progEta(done,total){if(!progSession||done<=0||done>=total)return '';
  const el=(Date.now()-progSession.start)/1000;if(el<1.5)return '';
  return fmtEta(el/done*(total-done))}
-const APP_VERSION_CODE=234,APP_VERSION_NAME='1.0.234'; // single source of truth; build.sh reads this
+const APP_VERSION_CODE=235,APP_VERSION_NAME='1.0.235'; // single source of truth; build.sh reads this
 const GEO=[
 ['BD','Bangladesh',[['Barisal','4371'],['Chittagong','4372'],['Dhaka','4373'],['Khulna','4374'],['Rajshahi','4375'],['Rangpur','4376'],['Sylhet','4377'],['Mymensingh',null]]],
 ['IN','India',[['Assam','1725'],['Bihar','1752'],['Chandigarh','1726'],['Chhattisgarh','1755'],['Delhi (NCT)','1728'],['Goa','1751'],['Gujarat','1729'],['Haryana',null],['Himachal Pradesh',null],['Jharkhand',null],['Karnataka',null],['Kerala',null],['Madhya Pradesh',null],['Maharashtra','1735'],['Manipur',null],['Meghalaya',null],['Mizoram',null],['Nagaland',null],['Odisha',null],['Punjab',null],['Rajasthan',null],['Tamil Nadu',null],['Telangana',null],['Tripura','1745'],['Uttar Pradesh',null],['Uttarakhand',null],['West Bengal','1746']]],
@@ -2098,10 +2098,16 @@ async function saveToken(){
  _adminResults=null;S.tokens.push({name,token});S.selTokens=[...new Set([...S.selTokens,S.tokens.length-1])];_tokDraft={name:'',val:''};_tokDropOpen=false;save();render();loadPages(S.tokens.length-1);
 }
 // v44: ALL Pages, no cap — cursor pagination past the first 100
-async function fetchAllPages(token){
+async function fetchAllPages(token){ /* v235: limit ashle chupchap wait+retry, error toast na */
  const all=[],seen=new Set();let after='';
  for(let guard=0;guard<1000;guard++){
-  const j=await fb('me/accounts?fields=id,name,access_token,followers_count&limit=100'+(after?'&after='+encodeURIComponent(after):''),token);
+  let j;const _waits=[15000,30000,60000,120000,180000];
+  for(let _try=0;;_try++){
+   try{j=await fb('me/accounts?fields=id,name,access_token,followers_count&limit=100'+(after?'&after='+encodeURIComponent(after):''),token);break}
+   catch(e){if(!isRateLimit(e)||_try>=_waits.length)throw e;
+    _syncMsg='⏳ Pages sync wait kortese… cached Pages dekhaitese';
+    document.querySelectorAll('.syncmsg').forEach(el=>el.textContent=_syncMsg);
+    await new Promise(r=>setTimeout(r,_waits[_try]))}}
   for(const p of (j.data||[]))if(!seen.has(p.id)){seen.add(p.id);all.push(p)}
   const nextAfter=(j.paging&&j.paging.next&&j.paging.cursors&&j.paging.cursors.after)||'';
   if(!nextAfter||nextAfter===after||!(j.data||[]).length)break;
@@ -2150,17 +2156,17 @@ async function loadPages(i,opts={}){
   const newNames=mergeFreshPages(i,t,all);
   S.lastSync=Date.now();saveNow();renderKeepDropdown();
   if(opts.toast)toast(syncDoneMsg(newNames)),renderKeepDropdown();
- }catch(e){if(opts.toast)toast('❌ Page load failed: '+e.message);else alert('Could not load Pages: '+e.message)}
+ }catch(e){if(isRateLimit(e)){_syncMsg='⏳ Pages sync wait kortese… cached Pages dekhaitese';_syncRetryAt=Date.now()+900000;setTimeout(()=>syncPages(false),900000)}else if(opts.toast)toast('❌ Page load failed: '+e.message);else alert('Could not load Pages: '+e.message)}
 }
-let _syncing=false,_syncQueued=false,_syncQueuedManual=false,_lastSyncStart=0;
+let _syncing=false,_syncQueued=false,_syncQueuedManual=false,_lastSyncStart=0,_syncRetryAt=0; /* v235 */
 function _pagesSig(){return S.pages.map(p=>p.id+'|'+p.name+'|'+p.followers).join(',')+'#'+S.selPages.join(',')}
 async function syncPages(manual,force){
  if(!licFullAccess())return; /* v77 locked: no token/page use */
  if(!S.tokens.length||!S.selTokens.length){if(manual)toast('Select a token — then Pages will appear');return}
  const now=Date.now();
  if(_syncing){_syncQueued=true;if(manual)_syncQueuedManual=true;return} /* sync চলার মধ্যে আবার চাইলে শেষে আবার চলবে */
- if(!manual&&force&&now-_lastSyncStart<2500)return; /* focus+visibility একসাথে fire হলে duplicate আটকায় */
- if(!manual&&!force&&S.pages.length&&now-(S.lastSync||0)<300000)return;
+ if(now<_syncRetryAt){if(manual)toast('⏳ Pages sync wait kortese… cached Pages dekhaitese');return} /* v235 limit cooldown */
+ if(!manual&&S.pages.length&&now-(S.lastSync||0)<1800000)return; /* v235 TTL 30min: cached Pages-i dekhabe, bar bar sync na (manual refresh-e hobe) */
  _syncing=true;_lastSyncStart=now;
  if(manual)toast('↻ Refreshing Pages…');
  const beforeSig=_pagesSig();
@@ -2176,13 +2182,14 @@ async function syncPages(manual,force){
  const changed=_pagesSig()!==beforeSig;
  if(changed||manual)saveNow();else store.set('lastSync',S.lastSync);
  if(changed||manual)renderKeepDropdown(); /* v64: কিছু না বদলালে screen re-render না — typing/scroll নষ্ট হবে না */
- if(manual){if(err&&!ok)toast('❌ Page sync failed: '+err.message);else toast(syncDoneMsg(newNames));renderKeepDropdown()}
+ if(err&&isRateLimit(err)){_syncMsg='⏳ Pages sync wait kortese… cached Pages dekhaitese';_syncRetryAt=Date.now()+900000;setTimeout(()=>syncPages(false),900000);if(manual)toast(_syncMsg);renderKeepDropdown()} /* v235 limit error toast na */
+ else if(manual){if(err&&!ok)toast('❌ Page sync failed: '+err.message);else toast(syncDoneMsg(newNames));renderKeepDropdown()}
  else if(newNames.length){toast(syncDoneMsg(newNames));renderKeepDropdown()} /* v64: নতুন Page এলেই count toast */
  if(_syncQueued){const m=_syncQueuedManual;_syncQueued=false;_syncQueuedManual=false;_lastSyncStart=0;syncPages(m,true)}
 }
 /* v64: instant sync — app খোলা থাকলে প্রতি ৩০ সেকেন্ডে selected token-এর নতুন Page check.
    নতুন Page খুললে/admin নিলে সাথে সাথে (সর্বোচ্চ ৩০s) app-এ চলে আসবে, selection preserve. */
-setInterval(()=>{if(!document.hidden)syncPages(false,true)},30000);
+setInterval(()=>{if(!document.hidden)syncPages(false)},300000); /* v235 5min check, 30min TTL gate */
 let mediaFiles=[],mediaTitles=[],mediaThumbUrls=[],previewUrl=null,mediaOpen=false,uploading=false,stopFlag=false,activeXhrs=new Set();
 let uploadPaused=false,queueJobs=[],contentScroll=0;
 function flipToggle(key,el){S.toggles[key]=!S.toggles[key];save();
@@ -3018,7 +3025,7 @@ async function startUpload(scheduleBtn){
  {const _pc=uploadPct(ok+fail,jobs.length);if($('bar'))$('bar').style.width=_pc+'%';if($('pct'))$('pct').textContent=_pc+'%'} /* v130: 100 only if all finished */
 }
 function stopUpload(){stopFlag=true;uploadPaused=false;const _ub=$('upstopbtn');if(_ub){_ub.disabled=true;_ub.textContent='■ STOPPING…'} /* v136 */if(nativeUpload){try{Android.stopNativeUpload()}catch(e){}}activeXhrs.forEach(x=>{try{x.abort()}catch(e){}})}
-let contentItems=[],contentSel=new Set(),contentFilter='',contentLimit=100,trashLimit=100,contentSortViews=''; /* v148 ''=date 'low'|'high' */
+let contentItems=[],contentSel=new Set(),contentFilter='',contentLimit=Infinity,trashLimit=Infinity,contentSortViews=''; /* v148 ''=date 'low'|'high' */
 function fmtViews(c){return c.views===undefined?'👁 … views':c.views===null?'— views':'👁 '+Number(c.views).toLocaleString('en-US')+' views'} /* v147 */
 function contentItemHtml(c){return `<label class="pageitem"><input type="checkbox" class="chk" ${contentSel.has(c.id)?'checked':''} onchange="this.checked?contentSel.add('${c.id}'):contentSel.delete('${c.id}');updCounts()">
  <div style="flex:1;min-width:0"><b>${esc(c.title||c.message||c.id)}</b>
@@ -3049,9 +3056,9 @@ function renderDelete(m){
  <div class="card delcard"><div class="deltop">${pageDropdown()}
  <button class="primary" onclick="loadContent()">↻ LOAD CONTENT</button>
  <div class="row" style="margin-top:10px"><b>CONTENT LIST <span class="muted" id="clistcount">${items.length}</span></b>
- <button class="grey fix" style="width:auto;padding:9px 8px;font-size:13px" onclick="contentSortViews=contentSortViews==='low'?'':'low';contentLimit=100;render();ensureContentViews(true)">👁 ${contentSortViews==='low'?'Low views ✓':'Low views'}</button>
- <button class="grey fix" style="width:auto;padding:9px 8px;font-size:13px" onclick="contentSortViews=contentSortViews==='high'?'':'high';contentLimit=100;render();ensureContentViews(true)">👁 ${contentSortViews==='high'?'High views ✓':'High views'}</button>
- <input class="fix" style="width:110px" placeholder="Filter" value="${esc(contentFilter)}" oninput="contentFilter=this.value.toLowerCase();contentLimit=100;clearTimeout(window._cfT);window._cfT=setTimeout(()=>{render();const f=document.querySelector('input[placeholder=Filter]');if(f){f.focus();f.setSelectionRange(f.value.length,f.value.length)}},120)">
+ <button class="grey fix" style="width:auto;padding:9px 8px;font-size:13px" onclick="contentSortViews=contentSortViews==='low'?'':'low';contentLimit=Infinity;render();ensureContentViews(true)">👁 ${contentSortViews==='low'?'Low views ✓':'Low views'}</button>
+ <button class="grey fix" style="width:auto;padding:9px 8px;font-size:13px" onclick="contentSortViews=contentSortViews==='high'?'':'high';contentLimit=Infinity;render();ensureContentViews(true)">👁 ${contentSortViews==='high'?'High views ✓':'High views'}</button>
+ <input class="fix" style="width:110px" placeholder="Filter" value="${esc(contentFilter)}" oninput="contentFilter=this.value.toLowerCase();contentLimit=Infinity;clearTimeout(window._cfT);window._cfT=setTimeout(()=>{render();const f=document.querySelector('input[placeholder=Filter]');if(f){f.focus();f.setSelectionRange(f.value.length,f.value.length)}},120)">
  </div>
  <label class="pageitem"><input type="checkbox" class="chk" ${items.length&&items.every(c=>contentSel.has(c.id))?'checked':''} onchange="itemsToggleAll(this.checked)"><b>${contentSel.size?'Deselect All':'Select All'}</b><span class="selcount" id="cselcount" data-total="${items.length}">${contentSel.size} selected / ${items.length} total</span></label></div>
  <div id="clist" onscroll="contentScroll=this.scrollTop">${items.slice(0,contentLimit).map(contentItemHtml).join('')||'<p class="muted" style="text-align:center;padding:18px">🖼<br>Load content to manage it</p>'}
@@ -3071,7 +3078,7 @@ function itemsToggleAll(on){const items=cur==='trash'?contentItems:contentItems.
  items.forEach(c=>on?contentSel.add(c.id):contentSel.delete(c.id));render()}
 let _contentKey='';
 function saveContentCache(){try{if(!_contentKey)return;store.set('contentCache',{key:_contentKey,at:Date.now(),
- items:contentItems.slice(0,1500) /* v150 cache all views */.map(c=>({id:c.id,postId:c.postId||c.id,title:c.title||'',created_time:c.created_time||'',type:c.type||'video_inline',pageId:c.pageId,pageName:c.pageName,videoId:c.videoId||'',views:(typeof c.views==='number'?c.views:null)}))})}catch(e){}}
+ items:contentItems.slice(0,5000) /* v150 cache all views */.map(c=>({id:c.id,postId:c.postId||c.id,title:c.title||'',created_time:c.created_time||'',type:c.type||'video_inline',pageId:c.pageId,pageName:c.pageName,videoId:c.videoId||'',views:(typeof c.views==='number'?c.views:null)}))})}catch(e){}}
 /* v149: views — cache list-eo fetch, ekadhik route (post insights
    post_video_views -> video insights total_video_views -> video fields
    views), page token + user token, batch 50. Fail hole asol error log-e. */
@@ -3156,7 +3163,7 @@ async function loadContent(){
  if(workRunning)return;
  const pages=selPageObjs();
  if(!pages.length)return alert('Select a Page first');
- contentSel=new Set();contentLimit=100;trashLimit=100;
+ contentSel=new Set();contentLimit=Infinity;trashLimit=Infinity;
  _contentKey=pages.map(p=>p.id).sort().join(',');
  const _cache=store.get('contentCache',null);
  const _cached=(_cache&&_cache.key===_contentKey&&Array.isArray(_cache.items)&&_cache.items.length)?_cache.items:null;
