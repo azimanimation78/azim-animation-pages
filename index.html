@@ -1870,7 +1870,7 @@ function progBegin(verb,total,noBg){progSession={verb,total,start:Date.now(),noB
 function progEta(done,total){if(!progSession||done<=0||done>=total)return '';
  const el=(Date.now()-progSession.start)/1000;if(el<1.5)return '';
  return fmtEta(el/done*(total-done))}
-const APP_VERSION_CODE=263,APP_VERSION_NAME='1.0.263'; // single source of truth; build.sh reads this
+const APP_VERSION_CODE=264,APP_VERSION_NAME='1.0.264'; // single source of truth; build.sh reads this
 const GEO=[
 ['BD','Bangladesh',[['Barisal','4371'],['Chittagong','4372'],['Dhaka','4373'],['Khulna','4374'],['Rajshahi','4375'],['Rangpur','4376'],['Sylhet','4377'],['Mymensingh',null]]],
 ['IN','India',[['Assam','1725'],['Bihar','1752'],['Chandigarh','1726'],['Chhattisgarh','1755'],['Delhi (NCT)','1728'],['Goa','1751'],['Gujarat','1729'],['Haryana',null],['Himachal Pradesh',null],['Jharkhand',null],['Karnataka',null],['Kerala',null],['Madhya Pradesh',null],['Maharashtra','1735'],['Manipur',null],['Meghalaya',null],['Mizoram',null],['Nagaland',null],['Odisha',null],['Punjab',null],['Rajasthan',null],['Tamil Nadu',null],['Telangana',null],['Tripura','1745'],['Uttar Pradesh',null],['Uttarakhand',null],['West Bengal','1746']]],
@@ -2077,17 +2077,26 @@ async function saveToken(){
  if(!token){$('tmsg').textContent='❌ Enter a token';return}
  _adminResults=null;S.tokens.push({name,token});S.selTokens=[...new Set([...S.selTokens,S.tokens.length-1])];_tokDraft={name:'',val:''};_tokDropOpen=false;save();render();loadPages(S.tokens.length-1);
 }
+function fbErrText(e){return (e&&e.message||'Facebook error')+(e&&e.fbCode?' (#'+e.fbCode+(e.fbSub?'/'+e.fbSub:'')+')':'')}
 // v44: ALL Pages, no cap — cursor pagination past the first 100
+// v264: resilient sync — if followers_count request is blocked, retry plainer fields
 async function fetchAllPages(token){
- const all=[],seen=new Set();let after='';
- for(let guard=0;guard<1000;guard++){
-  const j=await fb('me/accounts?fields=id,name,access_token,followers_count&limit=100'+(after?'&after='+encodeURIComponent(after):''),token);
-  for(const p of (j.data||[]))if(!seen.has(p.id)){seen.add(p.id);all.push(p)}
-  const nextAfter=(j.paging&&j.paging.next&&j.paging.cursors&&j.paging.cursors.after)||'';
-  if(!nextAfter||nextAfter===after||!(j.data||[]).length)break;
-  after=nextAfter;
+ const tiers=['me/accounts?fields=id,name,access_token,followers_count&limit=100','me/accounts?fields=id,name,access_token&limit=100','me/accounts?limit=100'];
+ let lastErr=null;
+ for(const tier of tiers){
+  try{
+   const all=[],seen=new Set();let after='';
+   for(let guard=0;guard<1000;guard++){
+    const j=await fb(tier+(after?'&after='+encodeURIComponent(after):''),token);
+    for(const p of (j.data||[]))if(!seen.has(p.id)){seen.add(p.id);all.push(p)}
+    const nextAfter=(j.paging&&j.paging.next&&j.paging.cursors&&j.paging.cursors.after)||'';
+    if(!nextAfter||nextAfter===after||!(j.data||[]).length)break;
+    after=nextAfter;
+   }
+   return all;
+  }catch(e){lastErr=e}
  }
- return all;
+ throw lastErr;
 }
 /* v63 page sync: fresh /me/accounts (no cache), merge new Pages, prune removed,
    preserve selection, count shown. Root causes fixed: 1h cache, lastSync set
@@ -2130,7 +2139,7 @@ async function loadPages(i,opts={}){
   const newNames=mergeFreshPages(i,t,all);
   S.lastSync=Date.now();saveNow();renderKeepDropdown();
   if(opts.toast)toast(syncDoneMsg(newNames)),renderKeepDropdown();
- }catch(e){if(opts.toast)toast('❌ Page load failed: '+e.message);else alert('Could not load Pages: '+e.message)}
+ }catch(e){if(opts.toast)toast('❌ Page load failed: '+fbErrText(e));else alert('Could not load Pages: '+fbErrText(e))}
 }
 let _syncing=false,_syncQueued=false,_syncQueuedManual=false,_lastSyncStart=0;
 function _pagesSig(){return S.pages.map(p=>p.id+'|'+p.name+'|'+p.followers).join(',')+'#'+S.selPages.join(',')}
@@ -2156,13 +2165,13 @@ async function syncPages(manual,force){
  const changed=_pagesSig()!==beforeSig;
  if(changed||manual)saveNow();else store.set('lastSync',S.lastSync);
  if(changed||manual)renderKeepDropdown(); /* v64: কিছু না বদলালে screen re-render না — typing/scroll নষ্ট হবে না */
- if(manual){if(err&&!ok)toast('❌ Page sync failed: '+err.message);else toast(syncDoneMsg(newNames));renderKeepDropdown()}
+ if(manual){if(err&&!ok)toast('❌ Page sync failed: '+fbErrText(err));else toast(syncDoneMsg(newNames));renderKeepDropdown()}
  else if(newNames.length){toast(syncDoneMsg(newNames));renderKeepDropdown()} /* v64: নতুন Page এলেই count toast */
  if(_syncQueued){const m=_syncQueuedManual;_syncQueued=false;_syncQueuedManual=false;_lastSyncStart=0;syncPages(m,true)}
 }
-/* v64: instant sync — app খোলা থাকলে প্রতি ৩০ সেকেন্ডে selected token-এর নতুন Page check.
-   নতুন Page খুললে/admin নিলে সাথে সাথে (সর্বোচ্চ ৩০s) app-এ চলে আসবে, selection preserve. */
-setInterval(()=>{if(!document.hidden)syncPages(false,true)},30000);
+/* v264: auto sync প্রতি ৫ মিনিটে (আগে ৩০ সেকেন্ড ছিল — Facebook API block করত).
+   Manual refresh আগের মতোই সাথে সাথে, selection preserve. */
+setInterval(()=>{if(!document.hidden)syncPages(false,true)},300000);
 let mediaFiles=[],mediaTitles=[],mediaThumbUrls=[],previewUrl=null,mediaOpen=false,uploading=false,stopFlag=false,activeXhrs=new Set();
 let uploadPaused=false,queueJobs=[],contentScroll=0;
 function flipToggle(key,el){S.toggles[key]=!S.toggles[key];save();
